@@ -189,6 +189,50 @@ def test_codone_lists_papers_from_all_journals(
 
 
 @pytest.mark.django_db
+def test_codone_shows_and_orders_by_acceptance_date(
+    client: Client,
+    journal: Journal,
+    typesetter: JCOMProfile,
+    ready_for_typesetter_article: Article,
+    article_factory: Callable,
+    fake_request: HttpRequest,
+):
+    """Test that the pile shows the acceptance date and lists the oldest accepted papers first."""
+    article_1 = ready_for_typesetter_article
+    editor = WjsEditorAssignment.objects.get_current(article_1).editor
+    fake_request.user = editor
+    article_2 = article_factory(journal=journal, correspondence_author=article_1.correspondence_author)
+    _assign_article(fake_request, article_2, editor)
+    article_2.refresh_from_db()
+    _accept_article(fake_request, article_2)
+    article_2.refresh_from_db()
+    _ready_for_typesetter_article(article_2)
+    article_2.refresh_from_db()
+
+    # article_1 has been accepted first, but its workflow has been modified more recently:
+    # the list must follow the acceptance date, not the modification date
+    now = timezone.now()
+    Article.objects.filter(pk=article_1.pk).update(date_accepted=now - timezone.timedelta(days=10))
+    Article.objects.filter(pk=article_2.pk).update(date_accepted=now - timezone.timedelta(days=2))
+    article_2.articleworkflow.save()
+
+    client.force_login(typesetter.janeway_account)
+    response = client.get(reverse("wjs_review_typesetter_pending"))
+    assert response.status_code == 200
+    workflow_ids = [workflow.pk for workflow in response.context["workflows"]]
+    assert workflow_ids == [
+        article_1.articleworkflow.pk,
+        article_2.articleworkflow.pk,
+    ], "Papers must be ordered by acceptance date, oldest first"
+    content = response.content.decode()
+    assert "Accepted" in content, "The acceptance date column header is missing"
+    for article in (article_1, article_2):
+        article.refresh_from_db()
+        expected = timezone.localtime(article.date_accepted).strftime("%d-%b-%Y")
+        assert expected in content, f"Acceptance date {expected} of article {article.pk} not shown"
+
+
+@pytest.mark.django_db
 def test_typesetter_workingon_lists_active_papers(
     client: Client,
     press: Press,
