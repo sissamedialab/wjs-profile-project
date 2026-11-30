@@ -5,6 +5,7 @@
     <th scope="col" title="Journal">{% sortable_header_field label="Journal" %}</th>
     <th scope="col" title="Article type">{% sortable_header_field label="Article type" %}</th>
     <th scope="col">{% sortable_header_field label="ID" %}</th>
+    <th scope="col" title="Acceptance date">{% sortable_header_field label="Accepted" %}</th>
     <th scope="col" title="Number of days elapsed since latest state transition">{% sortable_header_field label="Waiting days" %}</th>
     <th scope="col">{% sortable_header_field label="Status" %}</th>
     <th scope="col">{% sortable_header_field label="Issue" %}</th>
@@ -26,5 +27,7 @@
     searching: false,
     ordering: true,
     paging: false,
+    // Keep the server-side ordering (by acceptance date) on page load
+    order: [],
   });
 </script>
