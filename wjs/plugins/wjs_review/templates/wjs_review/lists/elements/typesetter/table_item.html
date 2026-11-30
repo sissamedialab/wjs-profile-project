@@ -11,6 +11,9 @@
     <td>
       <a href="{{ article.journal.site_url }}{% url 'wjs_article_details' workflow.pk %}" class="fw-bold">{{ article|versioned_number }}</a>
     </td>
+    <td class="text-nowrap" data-order="{{ article.date_accepted|date:"c" }}">
+      <span title="{{ article.date_accepted }}">{{ article.date_accepted|date:"d-M-Y"|default:"—" }}</span>
+    </td>
     <td>
       <span title="{% translate "Last status change" %}">{{ workflow.latest_state_change|days_since }} {% translate "days since last state change" %}</span>
     </td>

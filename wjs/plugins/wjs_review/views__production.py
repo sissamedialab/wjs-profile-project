@@ -78,6 +78,9 @@ class TypesetterPending(ArticleWorkflowBaseMixin):
     template_name = "wjs_review/lists/articleworkflow_list.html"
     template_table = "wjs_review/lists/elements/typesetter/table.html"
     model = ArticleWorkflow
+    # Applied by ArticleWorkflowBaseMixin.get_queryset (overrides any order_by in _apply_base_filters)
+    # Oldest accepted first: the typesetter works through the queue in acceptance order
+    ordering = ["article__date_accepted", "pk"]
 
     def test_func(self):
         """Allow access to typesetters and EO."""
@@ -108,7 +111,7 @@ class TypesetterPending(ArticleWorkflowBaseMixin):
         base_qs = self._filter_by_journal(qs)
         return base_qs.filter(
             state__in=states_when_article_is_considered_typesetter_pending,
-        ).order_by("-article__date_accepted")
+        )
 
 
 class TypesetterWorkingOn(TypesetterPending):
@@ -122,20 +125,22 @@ class TypesetterWorkingOn(TypesetterPending):
             state__in=states_when_article_is_considered_typesetter_working_on,
             article__typesettinground__isnull=False,
             article__typesettinground__typesettingassignment__typesetter__pk=self.request.user.pk,
-        ).order_by("-article__date_accepted")
+        )
 
 
 class TypesetterArchived(TypesetterPending):
     """A view showing all past papers of a typesetter."""
 
     title = _("Typesetter Papers")
+    # Archive: most recently accepted first
+    ordering = ["-article__date_accepted", "-pk"]
 
     def _apply_base_filters(self, qs):
         """List articles assigned to the user and still open."""
         base_qs = self._filter_by_journal(qs)
         return base_qs.filter(
             state__in=states_when_article_is_considered_production_archived,
-        ).order_by("-article__date_accepted")
+        )
 
 
 class TypesetterUploadFiles(AuthenticatedUserPassesTest, UpdateView):
