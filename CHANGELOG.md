@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.1.16] - 2026-11-30
+
+- [specs#3487: As a TYP i need to have the acceptance date (and order accordingly) in the lists](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3487) — feat(wjs_review): show acceptance date in typesetter lists and order by it (!1669)
+- [specs#3128: As a typesetter i want a "Copy" button at the top of the proofs message](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3128) — feat(wjs_review): add Copy button to the author notes modal (!1655)
+- [wjs-profile-project#306: Legacy-newline detection in "Copy report" buttons](https://gitlab.sissamedialab.it/wjs/wjs-profile-project/-/work_items/306) — feat(wjs_review): add Copy button to the author notes modal (!1655)
+- [specs#3482: Change "View only with Action Required" in wjs-review lists to a django-filter backend filter](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3482) — feat(wjs_review): filter the paper lists on the server by "Action Required" (!1662)
+- [specs#3035: Improve EO pending default display and filtering logic](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3035) — feat(wjs_review): filter the paper lists on the server by "Action Required" (!1662)
+- [specs#3392: Review eligibility of correspondence-author wrt to additional informations](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3392) — fix(profile): count only the link fields each journal shows for correspondence-author eligibility (!1656)
+- [specs#2728: As a user i want to know exactly which fields must be populated to pass validation](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/2728) — fix(profile): count only the link fields each journal shows for correspondence-author eligibility (!1656)
+- [specs#3393: JQuant user profile: add field "LinkedIn profile" to additional information tab (as in JCOM)](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3393) — feat: add linkedin to jquant profile fields (!1653)
+- [specs#3475: Active editors CSV](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3475) — feat(wjs_stats): download journal editors as CSV for mail-merge (!1659)
+- [specs#3497: check consistency of data for editors without staff workload parameters for the journal](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3497) — feat(wjs_stats): download journal editors as CSV for mail-merge (!1659)
+- [specs#3480: Increase the synctex timeout for JA (jcomassistant) connections](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3480) — fix(synctex): increase jcomassistant texdata timeout to 60s (!1668)
+
 ## [2.1.15] - 2026-11-27
 
 - [specs#3482: Change "View only with Action Required" in wjs-review lists to a django-filter backend filter](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3482) — docs: prefer queryset methods for queryset filter helpers (!1667)
