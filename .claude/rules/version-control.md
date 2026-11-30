@@ -78,6 +78,27 @@ multiple issues, prefer separate branches.
    an integration branch, in which case follow the *Branching model* rules above for
    the correct target.
 
+### Merging
+
+1. **Rebase locally.** Rebase the source branch onto the up-to-date target with
+   `git rebase --rebase-merges <target>` (the option keeps the merge commits already present
+   in the branch instead of flattening them), then push it with
+   `git push --force-with-lease` (never a plain `--force`). The lease guarantees the remote
+   branch is exactly what you last saw, so the push cannot silently overwrite someone else's
+   work, and the history of previous MRs is preserved.
+2. **Merge through GitLab.** Trigger the merge from the MR itself (UI or API), using the
+   **rebase-merge / fast-forward** method, so the history on the target stays coherent and
+   linear.
+
+Do **not** merge, squash or fast-forward locally and push the result to the target branch:
+no local squash and no local merge commit. The only thing done locally is the rebase of the
+source branch; the merge itself is always GitLab's.
+
+**Never merge until the MR's pipeline is green and the MR is in the `mergeable` state**
+(`detailed_merge_status = mergeable`). A pipeline that is running, failed or skipped is
+not green. This holds for every MR, hotfixes and integration-branch MRs included, unless
+the tech lead says otherwise in the MR itself.
+
 ## Commit messages (and MR titles)
 
 Use [Conventional Commits](https://www.conventionalcommits.org/). The same format
