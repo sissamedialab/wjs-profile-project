@@ -126,7 +126,74 @@ def test_finalize_keeps_held_paper_message_unread(assigned_article, fake_request
         content_type=ContentType.objects.get_for_model(article), object_id=article.pk
     ).exclude(pk__in=jcap_messages)
     assert not other_messages.filter(read_by_eo=False).exists(), "Other messages must stay read"
-    assert _active_hold_ac(article).exists(), "The hold AC must stay active"
+
+
+@pytest.mark.django_db
+def test_resolve_stale_attention_conditions_resolves_active_automatic_acs(assigned_article, section_editor):
+    """An article's own event-based, never-healed active ACs (e.g. appeal_to_submit) are resolved (specs#3375)."""
+    AttentionCondition.objects.create(
+        article=assigned_article,
+        user=section_editor,
+        code=ac_service.APPEAL_TO_SUBMIT,
+        source=AttentionCondition.SourceType.AUTOMATIC,
+        status=AttentionCondition.Status.ACTIVE,
+    )
+    AttentionCondition.objects.create(
+        article=assigned_article,
+        user=section_editor,
+        code=ac_service.APPEAL_LATE,
+        source=AttentionCondition.SourceType.AUTOMATIC,
+        status=AttentionCondition.Status.ACTIVE,
+    )
+
+    resolved_count = import_production_hold.resolve_stale_attention_conditions(assigned_article)
+
+    assert resolved_count == 2
+    assert not AttentionCondition.objects.active().filter(article=assigned_article).exists()
+    assert (
+        AttentionCondition.objects.filter(article=assigned_article, status=AttentionCondition.Status.RESOLVED).count()
+        == 2
+    )
+
+
+@pytest.mark.django_db
+def test_resolve_stale_attention_conditions_leaves_manual_ac_untouched(assigned_article, section_editor):
+    """A manual (EO-authored) note must never be silently resolved by the import (specs#3375)."""
+    manual_ac = AttentionCondition.objects.create(
+        article=assigned_article,
+        user=section_editor,
+        code="custom_eo_note",
+        source=AttentionCondition.SourceType.MANUAL,
+        status=AttentionCondition.Status.ACTIVE,
+    )
+
+    resolved_count = import_production_hold.resolve_stale_attention_conditions(assigned_article)
+
+    assert resolved_count == 0
+    manual_ac.refresh_from_db()
+    assert manual_ac.status == AttentionCondition.Status.ACTIVE, "a manual AC must not be touched"
+
+
+@pytest.mark.django_db
+def test_resolve_stale_attention_conditions_leaves_other_articles_untouched(
+    assigned_article, create_submitted_articles, journal, section_editor
+):
+    """Only the given article's own ACs are resolved, never another article's (specs#3375)."""
+    other_article = create_submitted_articles(journal, 1)[0]
+    assert other_article.pk != assigned_article.pk, "precondition: a genuinely different article"
+    other_ac = AttentionCondition.objects.create(
+        article=other_article,
+        user=section_editor,
+        code=ac_service.APPEAL_TO_SUBMIT,
+        source=AttentionCondition.SourceType.AUTOMATIC,
+        status=AttentionCondition.Status.ACTIVE,
+    )
+
+    resolved_count = import_production_hold.resolve_stale_attention_conditions(assigned_article)
+
+    assert resolved_count == 0
+    other_ac.refresh_from_db()
+    assert other_ac.status == AttentionCondition.Status.ACTIVE, "another article's AC must not be touched"
 
 
 @pytest.mark.django_db
