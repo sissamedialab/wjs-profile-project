@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.17] - 2026-12-01
+
+- [specs#3496: Investigate why affiliation is incomplete and what to do](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3496) — fix(wjs_review): hold JCAP papers with an incomplete corresponding-author affiliation (!1673)
+- [specs#3375: FAQ Troubleshooting problemi JCAP](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3375) — fix(import): resolve stale appeal attention conditions on JCAP backfill import (specs#3375) (!1675)
+- [specs#3507: resolve jcap stale appeal ac for old papers](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3507) — fix(import): resolve stale appeal attention conditions on JCAP backfill import (specs#3375) (!1675)
+- [specs#3512: Let import command have a different behavior when importing to a live system vs a dormant one](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3512) — fix(import): resolve stale appeal attention conditions on JCAP backfill import (specs#3375) (!1675)
+- [specs#3493: improvement and fixes of import procedure for next journals](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3493) — fix(import): resolve stale appeal attention conditions on JCAP backfill import (specs#3375) (!1675)
+- No linked issue — docs(version-control): require rebase-merge and a green pipeline before merging (!1674)
+
 ## [2.1.16] - 2026-11-30
 
 - [specs#3487: As a TYP i need to have the acceptance date (and order accordingly) in the lists](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3487) — feat(wjs_review): show acceptance date in typesetter lists and order by it (!1669)
