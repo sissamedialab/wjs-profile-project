@@ -2534,21 +2534,17 @@ def test_send_production_xml_to_publisher_message_is_read_by_eo(
     with mock.patch("plugins.wjs_review.metadata_export.publishers.send_zip_to_iop"):
         SendProductionXMLToPublisher(articleworkflow=workflow).run()
 
-    new_messages = (
-        Message.objects.filter(object_id=accepted_article.pk)
-        .exclude(pk__in=existing_message_ids)
-        .exclude(subject__startswith="Corresponding author affiliation incomplete")
-    )
+    new_messages = Message.objects.filter(object_id=accepted_article.pk).exclude(pk__in=existing_message_ids)
     assert new_messages.count() == 1, "exactly one 'XML sent to publisher' message is expected"
     assert new_messages.get().read_by_eo, "the 'XML sent to publisher' message must be flagged as read by the EO"
 
 
 @pytest.mark.django_db
-def test_send_production_xml_to_publisher_logs_warning_when_corresponding_author_affiliation_incomplete(
+def test_send_production_xml_to_publisher_logs_no_second_message_when_corresponding_author_affiliation_incomplete(
     accepted_article: Article,
     settings,
 ):
-    """IOP feedback: an incomplete corresponding-author affiliation must produce a second EO message."""
+    """The sender no longer warns about an incomplete affiliation: it is stopped before the transition (specs#3496)."""
     settings.WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS = {
         accepted_article.journal.code: "plugins.wjs_review.metadata_export.publishers.send_zip_to_iop",
     }
@@ -2568,12 +2564,7 @@ def test_send_production_xml_to_publisher_logs_warning_when_corresponding_author
     ):
         SendProductionXMLToPublisher(articleworkflow=workflow).run()
 
-    assert mock_log.call_count == 2, "one 'export prepared' message plus one incomplete-affiliation warning"
-    warning_call = mock_log.call_args_list[1]
-    assert warning_call.kwargs["article"] == accepted_article
-    assert warning_call.kwargs["actor"] is None
-    assert warning_call.kwargs["recipients"] == [get_eo_user(accepted_article)]
-    assert warning_call.kwargs["verbosity"] == Message.MessageVerbosity.FULL
+    assert mock_log.call_count == 1, "only the 'export prepared' message is logged, no affiliation warning"
 
 
 @pytest.mark.django_db
@@ -2583,11 +2574,7 @@ def test_send_production_xml_to_publisher_send_failure_creates_attention_conditi
 ):
     """An SFTPSendError from the send function creates an EO attention condition and does not raise.
 
-    The incomplete-affiliation warning describes a data problem, not a delivery one, so it still
-    fires even though the send itself failed -- accepted_article's corresponding author ends up
-    with an incomplete affiliation by default (see the sibling test above), so exactly one
-    log_operation call (the warning, not the "export prepared" message, which never fires on
-    failure) is expected here.
+    No message is logged: the "export prepared" one never fires on failure.
     """
     settings.WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS = {
         accepted_article.journal.code: "plugins.wjs_review.metadata_export.publishers.send_zip_to_iop",
@@ -2605,14 +2592,7 @@ def test_send_production_xml_to_publisher_send_failure_creates_attention_conditi
         result = SendProductionXMLToPublisher(articleworkflow=workflow).run()
 
     assert result == workflow
-    mock_log.assert_called_once_with(
-        article=accepted_article,
-        message_subject=mock.ANY,
-        message_body=mock.ANY,
-        actor=None,
-        recipients=[get_eo_user(accepted_article)],
-        verbosity=Message.MessageVerbosity.FULL,
-    )
+    mock_log.assert_not_called()
     ac = AttentionCondition.objects.get(
         article=accepted_article,
         user=get_eo_user(accepted_article),

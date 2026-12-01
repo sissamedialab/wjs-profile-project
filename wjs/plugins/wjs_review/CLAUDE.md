@@ -132,6 +132,17 @@ rolled back. The export mappers accept only
 `STAGE_ACCEPTED`, so the resend sets the article's stage to accepted in memory while building the zip and restores it
 (never saved), as `export_production_zip --force-accepted` does.
 
+**Production-readiness hold for an incomplete affiliation (wjs/specs#3496):** the JCAP acceptance check
+(`events/checks_after_acceptance.jcap_production_readiness_not_confirmed`) holds a paper in ACCEPTED (and raises
+`ACCESS_MODE_TO_CHECK` for the EO) when it is TA, imported from wjapp, or when
+`conditions.corresponding_author_affiliation_is_incomplete` is true, i.e. the corresponding author's
+affiliation lacks institution, city or country. For the corresponding author the mapper uses
+`submission_data.affiliation` only, in every access mode, with no fallback to the author's own record. The same
+predicate refuses `ConfirmProductionReadiness` (`ValidationError`, for journals with a
+`WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS` entry) and the resend (`conditions.production_zip_resend_blocker`), so no
+path sends an empty affiliation. The wjapp import replay (`release_production_readiness_hold`) calls the transition
+directly and is deliberately not guarded. EO how-to: specs wiki page `Specifications/EO-incomplete-affiliation` (https://gitlab.sissamedialab.it/wjs/specs/-/wikis/Specifications/EO-incomplete-affiliation).
+
 **Visibility (`AttentionConditionQuerySet.visible_to`):** everybody sees their own rows. EO ACs are written for each
 EO person **and** for the EO system user (`get_eo_user`); EO people see the system user's rows only for
 `HAS_UNREAD_MESSAGE` (shared by the whole office), or when they have no displayable row of their own for that code

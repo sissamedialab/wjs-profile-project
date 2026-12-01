@@ -272,6 +272,7 @@ def test_accepted_workflow_sends_zip_to_publisher_when_journal_configured(
         actor=None,
         recipients=[get_eo_user(assigned_article)],
         verbosity=Message.MessageVerbosity.FULL,
+        flag_as_read_by_eo=True,
     )
 
 

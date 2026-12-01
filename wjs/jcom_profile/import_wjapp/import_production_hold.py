@@ -14,7 +14,12 @@ from plugins.wjs_review.events.checks_after_acceptance import (
     render_production_readiness_subject,
 )
 from plugins.wjs_review.logic__production import VerifyProductionRequirements
-from plugins.wjs_review.models import ArticleWorkflow, Message, MessageRecipients
+from plugins.wjs_review.models import (
+    ArticleWorkflow,
+    AttentionCondition,
+    Message,
+    MessageRecipients,
+)
 from submission import models as submission_models
 from utils.logger import get_logger
 
@@ -86,3 +91,22 @@ def finalize_production_readiness_hold(article: submission_models.Article) -> No
     )
     MessageRecipients.objects.filter(message__in=held_messages).update(read=False)
     held_messages.update(read_by_eo=False)
+
+
+def resolve_stale_attention_conditions(article: submission_models.Article) -> int:
+    """Resolve every automatic attention condition still active on an article whose import is done (specs#3375).
+
+    Replaying wjapp history can pass an article through a state (e.g. UnderAppeal) that creates an
+    event-based attention condition - one only ever resolved by a live user action (e.g. an author
+    actually submitting their appeal), never by a state re-evaluation. Neither the daily (15:00)
+    ``rebuild_attention_conditions`` cron nor ``populate_attention_conditions`` heal these: both skip
+    archived/terminal states by design. Left alone, they would stay active forever on an imported,
+    already-finalized article. Manual (EO-authored) conditions are left untouched.
+
+    :return: number of attention conditions resolved.
+    """
+    return (
+        AttentionCondition.objects.active()
+        .filter(article=article, source=AttentionCondition.SourceType.AUTOMATIC)
+        .update(status=AttentionCondition.Status.RESOLVED)
+    )

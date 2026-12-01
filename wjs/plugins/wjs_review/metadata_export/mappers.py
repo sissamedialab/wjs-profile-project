@@ -205,18 +205,17 @@ def map_affiliation(frozen_author, article) -> AffiliationExportDTO:
     exported, per export_spec.md. Confirmed as intentional (not a gap): this is each individual
     author's own affiliation, not a single article-level/paper affiliation.
 
-    Re-settled (IOP feedback): for the **corresponding author** of a **transformative-agreement**
-    article (``article.submission_data.access_mode.code == "oa-transformative-agreement"``), when
-    ``article.submission_data.affiliation`` is set, that ``ControlledAffiliation`` -- the one
-    actually eligible for the TA -- is used instead of the per-author lookup below. It need not be
-    whichever affiliation happens to be marked primary on the corresponding author's own record.
-    Every other author, and every non-TA article, uses the per-author lookup unchanged.
+    The **corresponding author** is the exception (specs#3496): their affiliation is always
+    ``article.submission_data.affiliation`` -- the one actually eligible for the publisher -- whatever the
+    access mode. There is no fallback to the author's own record: an article without that affiliation
+    (or without submission data) maps to an empty one, which
+    ``conditions.corresponding_author_affiliation_is_incomplete`` reports. Every other author uses the per-author
+    lookup unchanged.
     """
-    is_corresponding = _is_corresponding_author(frozen_author, article)
-    if is_corresponding and _is_ta_agreed(article):
-        ta_affiliation = article.submission_data.affiliation
-        if ta_affiliation is not None:
-            return _affiliation_dto_from_controlled_affiliation(ta_affiliation)
+    if _is_corresponding_author(frozen_author, article):
+        # getattr default: a missing OneToOne ``submission_data`` raises an AttributeError subclass.
+        submission_data = getattr(article, "submission_data", None)
+        return _affiliation_dto_from_controlled_affiliation(getattr(submission_data, "affiliation", None))
 
     controlled_affiliation = (
         frozen_author.controlledaffiliation_set.filter(is_primary=True).first()
@@ -271,25 +270,6 @@ def map_authors(article) -> list[AuthorExportDTO]:
         map_author(frozen_author, article, seq=position)
         for position, frozen_author in enumerate(article.frozenauthor_set.order_by("order"), start=1)
     ]
-
-
-def corresponding_author_affiliation_is_incomplete(article) -> bool:
-    """
-    Return whether the corresponding author's exported affiliation is missing inst/city/country.
-
-    Settled (IOP feedback): IOP requires these three fields non-empty for the corresponding
-    author specifically -- an empty value means their team has to populate it manually from the
-    reference PDF. ``ControlledAffiliation.organization`` is nullable (and even when set,
-    ``Organization.location`` can itself be unset), so this isn't guaranteed by the data model;
-    this check exists so a gap surfaces as an EO message instead of an incomplete export.
-    """
-    if article.correspondence_author_id is None:
-        return True
-    frozen_author = article.frozenauthor_set.filter(author_id=article.correspondence_author_id).first()
-    if frozen_author is None:
-        return True
-    affiliation = map_affiliation(frozen_author, article)
-    return not (affiliation.institution and affiliation.city and affiliation.country)
 
 
 def map_pii(article) -> str:

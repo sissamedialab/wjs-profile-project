@@ -727,8 +727,8 @@ class EOConfirmsProductionReady(LoginRequiredMixin, View):
     def post(self, request, *args, **kwargs):
         try:
             ConfirmProductionReadiness(workflow=self.object, user=request.user).run()
-        except ValueError as e:
-            messages.error(request, str(e))
+        except (ValueError, ValidationError) as e:
+            messages.error(request, " ".join(e.messages) if isinstance(e, ValidationError) else str(e))
             return HttpResponseRedirect(reverse("wjs_article_details", kwargs={"pk": self.object.pk}))
         messages.success(request, "Article confirmed as ready for typesetter.")
         return HttpResponseRedirect(reverse("wjs_article_details", kwargs={"pk": self.object.pk}))
