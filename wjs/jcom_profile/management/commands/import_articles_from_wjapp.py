@@ -1064,6 +1064,18 @@ class Command(BaseCommand):
                     f"forced disabled of {num_disabled} reminder for {article.id}/{preprintid}"
                     f" in state {article.articleworkflow.state}"
                 )
+
+                # specs#3375: limited to the JCAP 2002-2024 backfill (never 2025/2026 live papers).
+                if (
+                    self.journal.code.upper() == "JCAP"
+                    and article.date_submitted
+                    and article.date_submitted.year <= 2024
+                ):
+                    num_ac_resolved = import_production_hold.resolve_stale_attention_conditions(article)
+                    import_logic.logger.debug(
+                        f"resolved {num_ac_resolved} stale attention condition for {article.id}/{preprintid}"
+                        f" in state {article.articleworkflow.state}"
+                    )
             else:
                 # specs#3444: a reminder's "sent" flag in wjapp is only ever set by wjapp's own cron,
                 # at (or after) its reminderDate - so any gap between that and this import run (wjapp
