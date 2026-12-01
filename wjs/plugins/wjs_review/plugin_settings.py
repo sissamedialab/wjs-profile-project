@@ -555,6 +555,63 @@ Thank you and best regards,
         )
         return setting_1, setting_2
 
+    def affiliation_incomplete_notification() -> tuple[SettingValue, ...]:
+        subject_setting: SettingParams = {
+            "name": "affiliation_incomplete_subject",
+            "group": wjs_review_settings_group,
+            "types": "text",
+            "pretty_name": _("Subject for incomplete affiliation notification to EO"),
+            "description": _(
+                "Subject of the message sent to EO when an article is accepted "
+                "but the corresponding author's affiliation is incomplete.",
+            ),
+            "is_translatable": False,
+        }
+        subject_setting_value: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": "Action required: incomplete corresponding author affiliation for article {{ article.pk }}",
+            "translations": {},
+        }
+        setting_1 = create_customization_setting(
+            subject_setting,
+            subject_setting_value,
+            subject_setting["name"],
+            force=force,
+        )
+        body_setting: SettingParams = {
+            "name": "affiliation_incomplete_body",
+            "group": wjs_review_settings_group,
+            "types": "rich-text",
+            "pretty_name": _("Body for incomplete affiliation notification to EO"),
+            "description": _(
+                "Body of the message sent to EO when an article is accepted "
+                "but the corresponding author's affiliation is incomplete.",
+            ),
+            "is_translatable": False,
+        }
+        body_setting_value: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": (
+                "Manuscript {{ article.pk }} ({{ article.title }}) has been accepted but it cannot be sent to "
+                "production: the affiliation of the corresponding author is missing institution, city or country, "
+                "and the publisher requires all three.<br><br>"
+                "Please check that the article has a corresponding author and that the affiliation of the article "
+                "has institution, city and country (the organization needs a location), then use "
+                "<b>Confirm production readiness</b> from the "
+                '<a href="{{ article.articleworkflow.url }}">article page</a>.'
+            ),
+            "translations": {},
+        }
+        setting_2 = create_customization_setting(
+            body_setting,
+            body_setting_value,
+            body_setting["name"],
+            force=force,
+        )
+        return setting_1, setting_2
+
     def xml_sent_to_publisher_notification() -> tuple[SettingValue, ...]:
         xml_sent_subject_setting: SettingParams = {
             "name": "xml_sent_to_publisher_subject",
@@ -2499,6 +2556,7 @@ verify the access mode, copyright and licence. Mark this message as read when do
         csv_writer.write_settings(admin_deems_unimportant())
         csv_writer.write_settings(admin_requires_resubmission())
         csv_writer.write_settings(jcap_ta_pending_notification())
+        csv_writer.write_settings(affiliation_incomplete_notification())
         csv_writer.write_settings(ready_for_typesetter_message())
         csv_writer.write_settings(prophy_settings())
         csv_writer.write_settings(due_date_postpone_message())
