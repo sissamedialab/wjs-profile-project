@@ -34,7 +34,15 @@ def _is_imported(article: submission_models.Article) -> bool:
 
 
 def _render_setting(setting_name: str, article: submission_models.Article) -> str:
-    """Render a wjs_review setting with the article in the context."""
+    """Render a wjs_review setting with the article in the context.
+
+    Kept on purpose instead of Janeway's ``utils.render_template.get_requestless_content``, which does the same
+    job (journal setting -> Django ``Template`` -> ``Context`` render). The one difference is that Janeway reads
+    ``SettingValue.value`` while we read ``SettingValue.processed_value``: for a rich-text setting still holding
+    the Summernote placeholder (``SUMMERNOTE_SENTINEL``) ``processed_value`` returns ``""``, whereas ``value``
+    would render the placeholder text as if it were the message. For the text/rich-text settings used here the
+    two are otherwise identical, so this is an edge-case safeguard, not a behavioural change.
+    """
     return render_template(
         get_setting(
             setting_group_name="wjs_review", setting_name=setting_name, journal=article.journal
@@ -51,15 +59,29 @@ def render_production_readiness_subject(article: submission_models.Article) -> s
     return _render_setting("jcap_ta_pending_subject", article)
 
 
-def jcap_production_readiness_not_confirmed(article: submission_models.Article) -> bool:
-    """Block automatic transition to READY_FOR_TYPESETTER for JCAP TA and imported articles.
+def render_affiliation_incomplete_subject(article: submission_models.Article) -> str:
+    """Return the subject of the message sent to the EO when an article is held for an incomplete affiliation."""
+    return _render_setting("affiliation_incomplete_subject", article)
 
-    Blocks if the article's access mode is TA (OA_CODE_TA, specs#2591) or if the article was
-    imported from wjapp (populated preprintid, specs#3131): imported articles have no affiliation
-    and the EO must set it before production. In both cases the EO must manually confirm
-    production readiness via the article page. Returns False and notifies EO; otherwise returns True.
+
+def jcap_production_readiness_not_confirmed(article: submission_models.Article) -> bool:
+    """Block automatic transition to READY_FOR_TYPESETTER for JCAP TA, imported and incomplete-affiliation articles.
+
+    Blocks if the article's access mode is TA (OA_CODE_TA, specs#2591), if the article was
+    imported from wjapp (populated preprintid, specs#3131: imported articles have no affiliation
+    and the EO must set it before production) or if the corresponding author's affiliation is
+    incomplete (specs#3496: the publisher needs institution, city and country). In all cases the EO
+    must manually confirm production readiness via the article page. Returns False and notifies EO
+    (one message, the TA/imported one winning over the affiliation one); otherwise returns True.
     """
-    if not (_is_ta(article) or _is_imported(article)):
+    # Local import to avoid circular import: conditions imports wjs_review.models (see below).
+    from ..conditions import corresponding_author_affiliation_is_incomplete
+
+    if _is_ta(article) or _is_imported(article):
+        subject_setting, body_setting = "jcap_ta_pending_subject", "jcap_ta_pending_body"
+    elif corresponding_author_affiliation_is_incomplete(article):
+        subject_setting, body_setting = "affiliation_incomplete_subject", "affiliation_incomplete_body"
+    else:
         return True
 
     # Local imports to avoid circular import: wjs_review.models is not fully
@@ -69,10 +91,10 @@ def jcap_production_readiness_not_confirmed(article: submission_models.Article) 
 
     communication_utils.log_operation(
         article=article,
-        message_subject=render_production_readiness_subject(article),
-        message_body=_render_setting("jcap_ta_pending_body", article),
+        message_subject=_render_setting(subject_setting, article),
+        message_body=_render_setting(body_setting, article),
         actor=None,
         recipients=[get_eo_user(article)],
-        verbosity=Message.MessageVerbosity.FULL,
+        verbosity=Message.MessageVerbosity.TIMELINE,
     )
     return False

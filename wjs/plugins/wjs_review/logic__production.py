@@ -82,7 +82,6 @@ from wjs.jcom_profile.utils import (
 )
 
 from . import communication_utils
-from .metadata_export.mappers import corresponding_author_affiliation_is_incomplete
 from .metadata_export.service import build_production_export_zip
 from .metadata_export.sftp import SFTPSendError
 from .models import ArticleWorkflow, LatexPreamble, Message
@@ -204,10 +203,29 @@ class ConfirmProductionReadiness:
         """Check that the user can move the article to READY_FOR_TYPESETTER."""
         return has_transition_perm(self.workflow.system_verifies_production_requirements, self.user)
 
+    def _check_affiliation_is_complete(self) -> None:
+        """Raise if the corresponding author's affiliation would be sent to the publisher incomplete (specs#3496).
+
+        Only for journals that send the production zip to a publisher: the transition below sends it.
+        """
+        # Local import: conditions imports logic, which imports this module.
+        from .conditions import corresponding_author_affiliation_is_incomplete
+
+        article = self.workflow.article
+        if article.journal.code not in settings.WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS:
+            return
+        if corresponding_author_affiliation_is_incomplete(article):
+            raise ValidationError(
+                "The affiliation of the corresponding author is incomplete (institution, city and country are "
+                "required by the publisher): check the corresponding author and the affiliation of the article "
+                "(its organization needs a location) before confirming production readiness.",
+            )
+
     def run(self) -> ArticleWorkflow:
         with transaction.atomic():
             if not self._check_conditions():
                 raise ValueError("This article cannot transition to Ready for Typesetter in its current state.")
+            self._check_affiliation_is_complete()
             self.workflow.system_verifies_production_requirements()
             self.workflow.save()
             VerifyProductionRequirements(self.workflow).log_ready_for_typesetter(actor=self.user)
@@ -274,24 +292,6 @@ class SendProductionXMLToPublisher:
             flag_as_read_by_eo=True,
         )
 
-    def _log_incomplete_affiliation_warning(self):
-        """Log a second, separate EO message when the corresponding author's affiliation is incomplete."""
-        article = self.articleworkflow.article
-        message_subject = f"Corresponding author affiliation incomplete - article {article.pk}"
-        message_body = (
-            f"The corresponding author's affiliation for {self.articleworkflow} is missing "
-            "institution, city, or country. IOP requires all three for the corresponding author. "
-            "Please check and complete the author's affiliation in Janeway."
-        )
-        communication_utils.log_operation(
-            article=article,
-            message_subject=message_subject,
-            message_body=message_body,
-            actor=None,
-            recipients=[get_eo_user(article)],
-            verbosity=Message.MessageVerbosity.FULL,
-        )
-
     def _handle_send_failure(self, exc: SFTPSendError) -> None:
         """Flag delivery failure for EO instead of blocking the ready-for-typesetter transition."""
         from . import ac_service
@@ -311,12 +311,12 @@ class SendProductionXMLToPublisher:
         raised: blocking the ACCEPTED -> READY_FOR_TYPESETTER transition over a transient
         network/SFTP-server issue would be worse than a flagged manual follow-up. XML/zip
         generation failures still propagate unchanged -- those are real bugs, not transient
-        conditions. The incomplete-affiliation warning describes a data problem, not a delivery
-        one, so it fires regardless of whether the send itself succeeds.
+        conditions. An incomplete corresponding-author affiliation is stopped before the transition, by
+        the acceptance check and by ``ConfirmProductionReadiness`` (specs#3496), not here: this method sends
+        whatever the mapper produces.
 
-        silent=True skips every side effect below (AC creation/resolution, EO message logging,
-        including the incomplete-affiliation warning) -- used by the export_production_zip
-        management command so a manual test send doesn't pollute the EO's message inbox or
+        silent=True skips every side effect below (AC creation/resolution, EO message logging) -- used by
+        the export_production_zip management command so a manual test send doesn't pollute the EO's message inbox or
         attention-condition dashboard. The zip build and the actual send call still happen; only
         the bookkeeping around them is skipped. Without that bookkeeping there is no attention
         condition or message to surface a failure through, so silent=True re-raises
@@ -336,7 +336,6 @@ class SendProductionXMLToPublisher:
         # accepted: the send is bounded by the transport's timeouts, and a rollback after a
         # successful send only means the (idempotent, same-name) upload is repeated on retry.
         zip_bytes = build_production_export_zip(self.articleworkflow.article)
-        affiliation_incomplete = corresponding_author_affiliation_is_incomplete(self.articleworkflow.article)
         try:
             send_function(self.articleworkflow.article, zip_bytes)
         except SFTPSendError as exc:
@@ -345,8 +344,6 @@ class SendProductionXMLToPublisher:
             self.send_error = str(exc)
             with transaction.atomic():
                 self._handle_send_failure(exc)
-                if affiliation_incomplete:
-                    self._log_incomplete_affiliation_warning()
             return self.articleworkflow
         if not silent:
             with transaction.atomic():
@@ -356,8 +353,6 @@ class SendProductionXMLToPublisher:
                     "eo",
                     ac_service.PRODUCTION_EXPORT_SEND_FAILED,
                 )
-                if affiliation_incomplete:
-                    self._log_incomplete_affiliation_warning()
         return self.articleworkflow
 
 

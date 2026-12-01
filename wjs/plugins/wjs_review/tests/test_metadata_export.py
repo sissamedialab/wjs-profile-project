@@ -33,6 +33,7 @@ from django.core.files import File as DjangoFile
 from django.template.loader import render_to_string
 from django.utils.module_loading import import_string
 from identifiers.models import Identifier
+from plugins.wjs_review import conditions
 from plugins.wjs_review.metadata_export import formatters, mappers, publishers, service
 from plugins.wjs_review.metadata_export.dto import (
     AffiliationExportDTO,
@@ -250,8 +251,8 @@ def _make_organization_with_location(name: str, city: str, country: Country) -> 
 
 
 @pytest.mark.django_db
-def test_map_affiliation_prefers_the_primary_one(article, author, country):
-    frozen_author = FrozenAuthor.objects.create(article=article, author=author, order=1)
+def test_map_affiliation_prefers_the_primary_one(article, coauthor, country):
+    frozen_author = FrozenAuthor.objects.create(article=article, author=coauthor, order=1)
     secondary_org = _make_organization_with_location("Secondary Org", "Elsewhere", country)
     primary_org = _make_organization_with_location("Primary Org", "Trieste", country)
     ControlledAffiliation.objects.create(
@@ -278,8 +279,8 @@ def test_map_affiliation_prefers_the_primary_one(article, author, country):
 
 
 @pytest.mark.django_db
-def test_map_affiliation_falls_back_to_first_when_no_primary(article, author, country):
-    frozen_author = FrozenAuthor.objects.create(article=article, author=author, order=1)
+def test_map_affiliation_falls_back_to_first_when_no_primary(article, coauthor, country):
+    frozen_author = FrozenAuthor.objects.create(article=article, author=coauthor, order=1)
     only_org = _make_organization_with_location("Only Org", "Somewhere", country)
     ControlledAffiliation.objects.create(frozen_author=frozen_author, organization=only_org, is_primary=False)
 
@@ -346,43 +347,60 @@ def test_map_affiliation_ignores_submission_data_affiliation_for_non_correspondi
 
 
 @pytest.mark.django_db
-def test_map_affiliation_ignores_submission_data_affiliation_when_not_ta(article, author, country):
-    """A plain (non-TA) OA-agreed article does not trigger the TA institution override."""
+def test_map_affiliation_uses_submission_data_affiliation_for_corresponding_author_whatever_the_access_mode(
+    article,
+    author,
+    country,
+):
+    """The corresponding author's exported affiliation is the article's one, also when it is not a TA article."""
     article.frozenauthor_set.all().delete()
     frozen_author = FrozenAuthor.objects.create(article=article, author=author, order=1)
     article.correspondence_author = author
     own_org = _make_organization_with_location("Author's Own Org", "Elsewhere", country)
     ControlledAffiliation.objects.create(frozen_author=frozen_author, organization=own_org, is_primary=True)
 
-    ta_org = _make_organization_with_location("TA-Eligible Org", "Trieste", country)
-    ta_affiliation = ControlledAffiliation.objects.create(organization=ta_org)
+    article_org = _make_organization_with_location("Article Org", "Trieste", country)
+    article_affiliation = ControlledAffiliation.objects.create(organization=article_org)
     access_mode = AccessMode.objects.create(name="Open Access", code="open-access")
     article.submission_data.access_mode = access_mode
-    article.submission_data.affiliation = ta_affiliation
+    article.submission_data.affiliation = article_affiliation
     article.submission_data.save()
 
     result = mappers.map_affiliation(frozen_author, article)
 
-    assert result.institution == "Author's Own Org", "only the oa-transformative-agreement code triggers the override"
+    assert result.institution == "Article Org", "the article's affiliation must be used, not the author's own"
 
 
 @pytest.mark.django_db
-def test_map_affiliation_falls_back_to_own_when_submission_data_affiliation_unset(article, author, country):
-    """A TA article whose submission_data.affiliation is unset falls back to the author's own affiliation."""
+def test_map_affiliation_corresponding_author_without_submission_data_affiliation_is_empty(article, author, country):
+    """No fallback: the author's own affiliation is not used when the article has none (specs#3496)."""
     article.frozenauthor_set.all().delete()
     frozen_author = FrozenAuthor.objects.create(article=article, author=author, order=1)
     article.correspondence_author = author
     own_org = _make_organization_with_location("Author's Own Org", "Elsewhere", country)
     ControlledAffiliation.objects.create(frozen_author=frozen_author, organization=own_org, is_primary=True)
-
-    access_mode = AccessMode.objects.create(name="TA", code="oa-transformative-agreement")
-    article.submission_data.access_mode = access_mode
-    # article.submission_data.affiliation deliberately left unset (None).
+    article.submission_data.affiliation = None
     article.submission_data.save()
 
     result = mappers.map_affiliation(frozen_author, article)
 
-    assert result.institution == "Author's Own Org"
+    assert result == AffiliationExportDTO(), "an unset article affiliation must map to an empty one"
+
+
+@pytest.mark.django_db
+def test_map_affiliation_corresponding_author_without_submission_data_is_empty(article, author, country):
+    """A paper with no submission data at all maps to an empty affiliation, without raising."""
+    article.frozenauthor_set.all().delete()
+    frozen_author = FrozenAuthor.objects.create(article=article, author=author, order=1)
+    article.correspondence_author = author
+    own_org = _make_organization_with_location("Author's Own Org", "Elsewhere", country)
+    ControlledAffiliation.objects.create(frozen_author=frozen_author, organization=own_org, is_primary=True)
+    article.submission_data.delete()
+    article = type(article).objects.get(pk=article.pk)
+
+    result = mappers.map_affiliation(frozen_author, article)
+
+    assert result == AffiliationExportDTO(), "missing submission data must map to an empty affiliation"
 
 
 @pytest.mark.django_db
@@ -392,7 +410,7 @@ def test_corresponding_author_affiliation_is_incomplete_when_no_correspondence_a
     article.correspondence_author = None
     article.save()
 
-    assert mappers.corresponding_author_affiliation_is_incomplete(article) is True
+    assert conditions.corresponding_author_affiliation_is_incomplete(article) is True
 
 
 @pytest.mark.django_db
@@ -410,7 +428,7 @@ def test_corresponding_author_affiliation_is_incomplete_when_no_correspondence_a
     org = _make_organization_with_location("Unlinked Org", "Trieste", country)
     ControlledAffiliation.objects.create(frozen_author=frozen_author, organization=org, is_primary=True)
 
-    assert mappers.corresponding_author_affiliation_is_incomplete(article) is True
+    assert conditions.corresponding_author_affiliation_is_incomplete(article) is True
 
 
 @pytest.mark.django_db
@@ -421,18 +439,19 @@ def test_corresponding_author_affiliation_is_incomplete_with_bare_controlled_aff
     article.correspondence_author = author
     ControlledAffiliation.objects.create(frozen_author=frozen_author, is_primary=True)  # no organization
 
-    assert mappers.corresponding_author_affiliation_is_incomplete(article) is True
+    assert conditions.corresponding_author_affiliation_is_incomplete(article) is True
 
 
 @pytest.mark.django_db
 def test_corresponding_author_affiliation_is_complete_when_inst_city_country_all_present(article, author, country):
     article.frozenauthor_set.all().delete()
-    frozen_author = FrozenAuthor.objects.create(article=article, author=author, order=1)
+    FrozenAuthor.objects.create(article=article, author=author, order=1)
     article.correspondence_author = author
     org = _make_organization_with_location("Complete Org", "Trieste", country)
-    ControlledAffiliation.objects.create(frozen_author=frozen_author, organization=org, is_primary=True)
+    article.submission_data.affiliation = ControlledAffiliation.objects.create(organization=org)
+    article.submission_data.save()
 
-    assert mappers.corresponding_author_affiliation_is_incomplete(article) is False
+    assert conditions.corresponding_author_affiliation_is_incomplete(article) is False
 
 
 @pytest.mark.django_db

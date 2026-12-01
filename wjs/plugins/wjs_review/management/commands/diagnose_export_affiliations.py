@@ -18,10 +18,10 @@ publisher-feedback debugging of the same kind.
 from django.core.management.base import BaseCommand
 from submission.models import Article
 
+from ...conditions import corresponding_author_affiliation_is_incomplete
 from ...metadata_export.mappers import (
     _affiliation_dto_from_controlled_affiliation,
     _is_ta_agreed,
-    corresponding_author_affiliation_is_incomplete,
     map_affiliation,
 )
 

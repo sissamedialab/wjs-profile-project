@@ -7,6 +7,7 @@ from identifiers.models import Identifier
 from plugins.wjs_review import ac_service
 from plugins.wjs_review.events.checks_after_acceptance import (
     jcap_production_readiness_not_confirmed,
+    render_affiliation_incomplete_subject,
     render_production_readiness_subject,
 )
 from plugins.wjs_review.models import (
@@ -21,7 +22,7 @@ from submission.models import Article
 
 from wjs.jcom_profile.utils import get_eo_user
 
-from .conftest import _accept_article
+from .conftest import _accept_article, _set_complete_affiliation
 
 JCAP_CHECK = "plugins.wjs_review.events.checks_after_acceptance.jcap_production_readiness_not_confirmed"
 
@@ -47,6 +48,15 @@ def _jcap_messages(article: Article):
         content_type=ContentType.objects.get_for_model(article),
         object_id=article.pk,
         subject=render_production_readiness_subject(article),
+    )
+
+
+def _affiliation_messages(article: Article):
+    """Messages about this article sent because the corresponding author's affiliation is incomplete."""
+    return Message.objects.filter(
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+        subject=render_affiliation_incomplete_subject(article),
     )
 
 
@@ -87,25 +97,55 @@ def test_imported_paper_without_submission_data_is_held(assigned_article):
 
 
 @pytest.mark.django_db
-def test_native_non_ta_paper_passes(assigned_article):
-    """A native (not imported) non-TA paper passes, without messages."""
+def test_native_non_ta_paper_passes(assigned_article, country):
+    """A native (not imported) non-TA paper with a complete affiliation passes, without messages."""
+    _set_complete_affiliation(assigned_article, country)
     assert jcap_production_readiness_not_confirmed(assigned_article) is True, "Native non-TA paper must pass"
     assert not _jcap_messages(assigned_article).exists(), "No JCAP message expected"
 
 
 @pytest.mark.django_db
-def test_paper_without_submission_data_and_preprintid_passes(assigned_article):
-    """No access mode information and no preprintid: the paper passes."""
+def test_paper_without_submission_data_and_preprintid_is_held(assigned_article):
+    """No submission data means no affiliation: the paper is held, without raising (specs#3496)."""
     ArticleSubmission.objects.filter(article=assigned_article).delete()
     article = Article.objects.get(pk=assigned_article.pk)
-    assert jcap_production_readiness_not_confirmed(article) is True, "Paper with no submission data must pass"
+    assert jcap_production_readiness_not_confirmed(article) is False, "Paper with no submission data must be held"
 
 
 @pytest.mark.django_db
-def test_empty_preprintid_is_not_imported(assigned_article):
+def test_empty_preprintid_is_not_imported(assigned_article, country):
     """An empty preprintid value is not a populated preprint ID: the paper passes."""
+    _set_complete_affiliation(assigned_article, country)
     _set_preprintid(assigned_article, value="")
     assert jcap_production_readiness_not_confirmed(assigned_article) is True, "Empty preprintid must not hold"
+
+
+@pytest.mark.django_db
+def test_incomplete_affiliation_holds_native_non_ta_paper(assigned_article):
+    """A native non-TA paper without the article affiliation is held; the EO is told what to do (specs#3496)."""
+    assert jcap_production_readiness_not_confirmed(assigned_article) is False, "Incomplete affiliation must hold"
+    messages = _affiliation_messages(assigned_article)
+    assert messages.count() == 1, "EO must receive one affiliation message"
+    assert get_eo_user(assigned_article) in messages.first().recipients.all(), "The message must go to the EO"
+    assert "Confirm production readiness" in messages.first().body, "The message must say how to proceed"
+    assert not _jcap_messages(assigned_article).exists(), "The generic hold message must not be sent as well"
+
+
+@pytest.mark.django_db
+def test_complete_affiliation_lets_native_non_ta_paper_pass(assigned_article, country):
+    """With institution, city and country set the paper passes, with no message at all."""
+    _set_complete_affiliation(assigned_article, country)
+    assert jcap_production_readiness_not_confirmed(assigned_article) is True, "Complete affiliation must pass"
+    assert not _affiliation_messages(assigned_article).exists(), "No affiliation message expected"
+
+
+@pytest.mark.django_db
+def test_ta_paper_with_incomplete_affiliation_sends_one_message(assigned_article):
+    """A TA paper that is also incomplete is held with the TA message only: one message, not two."""
+    _set_ta(assigned_article)
+    assert jcap_production_readiness_not_confirmed(assigned_article) is False, "TA paper must be held"
+    assert _jcap_messages(assigned_article).count() == 1, "The TA message is sent"
+    assert not _affiliation_messages(assigned_article).exists(), "No second message for the affiliation"
 
 
 @pytest.mark.django_db

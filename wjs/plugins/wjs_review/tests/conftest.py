@@ -203,6 +203,16 @@ def assigned_article_with_reviewer(
     return assignment.article
 
 
+def _set_complete_affiliation(article: Article, country: Country) -> None:
+    """Give the article a complete affiliation (institution, city, country): the corresponding author's one."""
+    organization = core_models.Organization.objects.create()
+    core_models.OrganizationName.objects.create(custom_label_for=organization, value="Complete Org")
+    organization.locations.add(core_models.Location.objects.create(name="Trieste", country=country))
+    submission_data = article.submission_data
+    submission_data.affiliation = core_models.ControlledAffiliation.objects.create(organization=organization)
+    submission_data.save()
+
+
 def _accept_article(
     fake_request: HttpRequest,
     article: Article,

@@ -21,6 +21,7 @@ from ..logic__production import (
     SendProductionXMLToPublisher,
 )
 from ..models import ArticleWorkflow, AttentionCondition
+from .conftest import _set_complete_affiliation
 
 SEND_FUNCTION = "plugins.wjs_review.metadata_export.publishers.send_zip_to_iop"
 LOG_OPERATION = "plugins.wjs_review.logic__production.communication_utils.log_operation"
@@ -82,8 +83,9 @@ def test_production_export_send_failed_false_without_ac(accepted_article: Articl
 
 
 @pytest.fixture
-def sendable_article(accepted_article: Article, settings) -> Article:
+def sendable_article(accepted_article: Article, settings, country) -> Article:
     """Return an accepted article whose journal sends the production zip, after a failed first send."""
+    _set_complete_affiliation(accepted_article, country)
     settings.WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS = {accepted_article.journal.code: SEND_FUNCTION}
     accepted_article.manuscript_files.clear()
     ArticleWorkflow.objects.filter(pk=accepted_article.articleworkflow.pk).update(
@@ -112,6 +114,17 @@ def test_resend_possible_in_production_state_with_failure_and_send_function(send
     """All requirements met: the button shows and the logic accepts."""
     assert conditions.production_zip_resend_blocker(sendable_article.articleworkflow) is None
     _assert_button_matches_logic(sendable_article, expect_resendable=True)
+
+
+@pytest.mark.django_db
+def test_resend_blocked_while_affiliation_incomplete(sendable_article: Article):
+    """A resend must not send an empty corresponding-author affiliation to the publisher (specs#3496)."""
+    submission_data = sendable_article.submission_data
+    submission_data.affiliation = None
+    submission_data.save()
+
+    assert conditions.production_zip_resend_blocker(sendable_article.articleworkflow), "incomplete must block"
+    _assert_button_matches_logic(sendable_article, expect_resendable=False)
 
 
 @pytest.mark.django_db
@@ -312,8 +325,9 @@ def test_sender_records_send_error_only_on_swallowed_failure(sendable_article: A
 
 
 @pytest.fixture
-def failed_send_article(assigned_to_typesetter_article: Article, settings) -> Article:
+def failed_send_article(assigned_to_typesetter_article: Article, settings, country) -> Article:
     """Return a paper in production whose first zip send failed, for a journal that sends the zip."""
+    _set_complete_affiliation(assigned_to_typesetter_article, country)
     settings.WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS = {assigned_to_typesetter_article.journal.code: SEND_FUNCTION}
     _flag_send_failure(assigned_to_typesetter_article)
     return assigned_to_typesetter_article

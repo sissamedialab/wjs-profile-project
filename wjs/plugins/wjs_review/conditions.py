@@ -725,6 +725,28 @@ def journal_requires_publisher_confirmation(workflow: ArticleWorkflow, user: Acc
     return workflow.requires_publisher_confirmation()
 
 
+def corresponding_author_affiliation_is_incomplete(article) -> bool:
+    """
+    Return whether the corresponding author's exported affiliation is missing inst/city/country.
+
+    Settled (IOP feedback): IOP requires these three fields non-empty for the corresponding
+    author specifically -- an empty value means their team has to populate it manually from the
+    reference PDF. ``ControlledAffiliation.organization`` is nullable (and even when set,
+    ``Organization.location`` can itself be unset), so this isn't guaranteed by the data model;
+    this check exists so a gap surfaces as an EO message instead of an incomplete export.
+    """
+    # Local import: the mappers import the models, which import this module (specs#3496).
+    from .metadata_export.mappers import map_affiliation
+
+    if article.correspondence_author_id is None:
+        return True
+    frozen_author = article.frozenauthor_set.filter(author_id=article.correspondence_author_id).first()
+    if frozen_author is None:
+        return True
+    affiliation = map_affiliation(frozen_author, article)
+    return not (affiliation.institution and affiliation.city and affiliation.country)
+
+
 RESEND_PRODUCTION_ZIP_STATES = (
     ArticleWorkflow.ReviewStates.READY_FOR_TYPESETTER,
     ArticleWorkflow.ReviewStates.TYPESETTER_SELECTED,
@@ -748,6 +770,8 @@ def production_zip_resend_blocker(workflow: ArticleWorkflow) -> Optional[str]:
         return _("This journal does not send the production zip to a publisher.")
     if not ac_service.production_export_send_failed(workflow.article):
         return _("There is no failed delivery to the publisher to retry.")
+    if corresponding_author_affiliation_is_incomplete(workflow.article):
+        return _("The affiliation of the corresponding author is incomplete: the publisher would get it empty.")
     return None
 
 
