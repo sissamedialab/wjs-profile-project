@@ -215,7 +215,7 @@ class Command(BaseCommand):
             exitcode = self.import_data_article(**options)
             if exitcode != 0:
                 import_logic.logger.error(f"import_data_article exitcode={exitcode} quitting")
-                sys.exit(1)
+                sys.exit(exitcode)
             else:
                 return
         else:
@@ -258,6 +258,17 @@ class Command(BaseCommand):
             default=False,
             action="store_true",
             help="import files from the archive on the file system",
+            required=False,
+        )
+        parser.add_argument(
+            "--force-reimport",
+            dest="force_reimport",
+            default=False,
+            action="store_true",
+            help=(
+                "allow re-importing (reset + replay) a preprintid that already exists in wjs;"
+                " without this, an existing preprintid is left untouched and the import is skipped (specs#3512)"
+            ),
             required=False,
         )
 
@@ -451,6 +462,10 @@ class Command(BaseCommand):
             identifier_type="preprintid",
             identifier=preprintid,
         )
+        # Captured here (specs#3512): below, `article` can still be set to `wjs_published_article`
+        # (scenario 3) even though no article was found by preprintid - that is a first-time preprintid
+        # import onto an already-published record, not a re-import, and must not be blocked.
+        article_exists_by_preprintid = article is not None
 
         # Scenarios for jcom jcomal
         #
@@ -524,6 +539,14 @@ class Command(BaseCommand):
                 # This is not the default situation: if we are here it
                 # means that the article has been already imported and
                 # that we are re-importing.
+                if article_exists_by_preprintid and import_production_hold.existing_article_blocks_import(
+                    article, preprintid, force_reimport=self.options.get("force_reimport")
+                ):
+                    self.connection.close()
+                    # Distinct from the generic error exitcode 1 (specs#3512): lets the caller (e.g. the
+                    # import shell script) tell "blocked, nothing touched" apart from a real failure
+                    # without having to inspect the log.
+                    return 2
                 self.reset_article_data(article, publicationid)
             else:
                 article = submission_models.Article.objects.create(

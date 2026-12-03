@@ -93,6 +93,28 @@ def finalize_production_readiness_hold(article: submission_models.Article) -> No
     held_messages.update(read_by_eo=False)
 
 
+def existing_article_blocks_import(
+    article: submission_models.Article, preprintid: str, *, force_reimport: bool
+) -> bool:
+    """Block re-importing (reset + replay) an already-existing preprintid, unless forced (specs#3512).
+
+    Protects a live paper from an accidental reset: without ``force_reimport``, re-running the import
+    on a preprintid already in wjs must not touch it at all.
+
+    Kept here rather than on ``Command`` itself so it can be unit-tested (and so any other caller can
+    import it) without pulling in ``import_logic`` - see this module's own docstring.
+
+    :return: True if the import of `preprintid` must stop here (already exists, not forced).
+    """
+    if force_reimport:
+        return False
+    logger.error(
+        f"preprint already existing: {preprintid} (article {article.id}, state "
+        f"{article.articleworkflow.state}). Skipping; use --force-reimport to reset and re-import it."
+    )
+    return True
+
+
 def resolve_stale_attention_conditions(article: submission_models.Article) -> int:
     """Resolve every automatic attention condition still active on an article whose import is done (specs#3375).
 
