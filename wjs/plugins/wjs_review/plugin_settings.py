@@ -2326,6 +2326,69 @@ Abstract:<br/>
         )
         return setting_1, setting_2
 
+    # refs specs#1099
+    def accepted_papers_press_digest_settings() -> tuple[SettingValue, ...]:
+        email_settings_group = get_group("email")
+        email_subject_settings_group = get_group("email_subject")
+        setting_params: SettingParams = {
+            "name": "accepted_papers_press_digest_subject",
+            "group": email_subject_settings_group,
+            "types": "text",
+            "pretty_name": "Subject of the digest of accepted papers sent to the press",
+            "description": "Email subject",
+            "is_translatable": True,
+        }
+        settingvalue_params: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": "[{{ journal.code }}] Manuscripts accepted for publication",
+            "translations": {},
+        }
+        setting_1 = create_customization_setting(
+            setting_params,
+            settingvalue_params,
+            "accepted papers press digest subject",
+            force=force,
+        )
+        setting_params: SettingParams = {
+            "name": "accepted_papers_press_digest_body",
+            "group": email_settings_group,
+            "types": "rich-text",
+            "pretty_name": "Body of the digest of accepted papers sent to the press",
+            "description": "Email body. Context: journal, workflows (the accepted papers, oldest acceptance first)",
+            "is_translatable": True,
+        }
+        settingvalue_params: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": """{% for workflow in workflows %}
+<p>
+The {{ workflow.article.section.name }} <a href="{{ workflow.url }}">{{ workflow.preprint_id }}</a> was accepted in {{ journal.name }} on {{ workflow.article.date_accepted|date:"Y-m-d" }}:
+</p>
+<p>
+Authors:<br/>
+{{ workflow.article_authors_string }}
+</p>
+<p>
+Title:<br/>
+{{ workflow.article.title }}
+</p>
+<p>
+Abstract:<br/>
+{{ workflow.article.abstract|safe }}
+</p>
+{% endfor %}
+""",
+            "translations": {},
+        }
+        setting_2 = create_customization_setting(
+            setting_params,
+            settingvalue_params,
+            "accepted papers press digest body",
+            force=force,
+        )
+        return setting_1, setting_2
+
     def reviewer_report_type() -> tuple[SettingValue, ...]:
         reviewer_report_type_setting: SettingParams = {
             "name": "reviewer_report_type",
@@ -2578,6 +2641,7 @@ verify the access mode, copyright and licence. Mark this message as read when do
         csv_writer.write_settings(add_social_notification_when_article_is_published_settings())
         csv_writer.write_settings(add_coauthor_manually())
         csv_writer.write_settings(add_press_notification_when_article_is_withdrawn_settings())
+        csv_writer.write_settings(accepted_papers_press_digest_settings())
         csv_writer.write_settings(reviewer_report_type())
         csv_writer.write_settings(add_access_mode_request_notifications())
         csv_writer.write_settings(add_affiliation_changed_in_revision_notifications())

@@ -221,6 +221,13 @@ states_when_article_is_considered_production_archived = [
     ArticleWorkflow.ReviewStates.READY_FOR_PUBLICATION,
     ArticleWorkflow.ReviewStates.PUBLISHED,
 ]
+# States of a paper that was accepted and is still on its way to (or already in) publication.
+# Withdrawn papers and papers whose acceptance was rolled back are not here (refs wjs/specs#1099).
+states_when_article_is_considered_accepted = states_when_article_is_considered_in_production + [
+    ArticleWorkflow.ReviewStates.SEND_TO_EDITOR_FOR_CHECK,
+    ArticleWorkflow.ReviewStates.PUBLICATION_IN_PROGRESS,
+    ArticleWorkflow.ReviewStates.PUBLISHED,
+]
 states_when_article_is_considered_author_pending = [
     ArticleWorkflow.ReviewStates.INCOMPLETE_SUBMISSION,
     ArticleWorkflow.ReviewStates.UNDER_APPEAL,
