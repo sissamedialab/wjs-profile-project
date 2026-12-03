@@ -219,3 +219,27 @@ def test_release_is_dated_at_the_wjapp_action(assigned_article, fake_request, se
 
     message = _messages(article, READY_FOR_TYPESETTER_SUBJECT).get()
     assert message.created == action_date, "The timeline message must carry the wjapp action date"
+
+
+@pytest.mark.django_db
+def test_existing_article_blocks_import_without_force_reimport(assigned_article):
+    """Without force_reimport, an already-existing preprintid must be blocked (specs#3512)."""
+    Identifier.objects.create(identifier="JCAP_001P_0124", article=assigned_article, id_type="preprintid")
+
+    blocked = import_production_hold.existing_article_blocks_import(
+        assigned_article, "JCAP_001P_0124", force_reimport=False
+    )
+
+    assert blocked is True
+
+
+@pytest.mark.django_db
+def test_existing_article_blocks_import_with_force_reimport(assigned_article):
+    """force_reimport lets a re-import of an already-existing preprintid go through as before (specs#3512)."""
+    Identifier.objects.create(identifier="JCAP_001P_0124", article=assigned_article, id_type="preprintid")
+
+    blocked = import_production_hold.existing_article_blocks_import(
+        assigned_article, "JCAP_001P_0124", force_reimport=True
+    )
+
+    assert blocked is False

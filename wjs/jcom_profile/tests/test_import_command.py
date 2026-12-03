@@ -348,6 +348,7 @@ def test_extract_reviews_info(xml_string: str, expected_info: list):
         assert expected_fragment in text_content
 
 
+@pytest.mark.django_db
 def test_countries_mapping():
     """Test that all the wjapp countries are mapped in wjs."""
 
