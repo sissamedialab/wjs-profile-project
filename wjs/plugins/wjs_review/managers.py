@@ -157,6 +157,32 @@ class ArticleWorkflowQuerySet(models.QuerySet):
             & ~Q(id__in=with_pending_revisions.values_list("id", flat=True))
         )
 
+    def accepted_between(
+        self,
+        journal: "Journal",
+        since: datetime.datetime,
+        until: datetime.datetime,
+    ) -> "ArticleWorkflowQuerySet":
+        """Return the workflows of the papers of `journal` accepted in the period `(since, until]`.
+
+        The lower bound is excluded because it is the upper bound of the previous accepted papers digest. Only papers
+        still in a post-acceptance state are returned: withdrawn papers and papers whose acceptance was rolled back
+        keep their `date_accepted`, so the date alone is not enough (refs wjs/specs#1099).
+        """
+        # Local import: logic imports models, which imports this module.
+        from .logic import states_when_article_is_considered_accepted
+
+        return (
+            self.filter(
+                article__journal=journal,
+                article__date_accepted__gt=since,
+                article__date_accepted__lte=until,
+                state__in=states_when_article_is_considered_accepted,
+            )
+            .select_related("article", "article__section", "article__journal")
+            .order_by("article__date_accepted")
+        )
+
     def submitted_re(self) -> QuerySet:
         """Return ArticleWorkflow with no open review requests and Assigned to Editor state articles, appeal submitted
         and major/minor revisions submitted."""

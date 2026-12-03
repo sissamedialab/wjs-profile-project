@@ -419,6 +419,36 @@ class Newsletter(models.Model):
     )
 
 
+class JournalExtension(models.Model):
+    """Additional WJS information about a journal, one record per journal.
+
+    Created on demand (`get_or_create`) by the features that need it.
+    """
+
+    journal = models.OneToOneField(
+        Journal,
+        verbose_name=_("Journal"),
+        on_delete=models.CASCADE,
+        related_name="wjs_extension",
+    )
+    accepted_papers_digest_last_sent = models.DateTimeField(
+        verbose_name=_("Accepted papers digest: end of the period covered by the last digest"),
+        help_text=_(
+            "The next digest lists the papers accepted after this time. Empty: no digest run yet. "
+            "Move it back to send again the papers accepted since then. Refs wjs/specs#1099."
+        ),
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        verbose_name = _("Journal extension")
+        verbose_name_plural = _("Journal extensions")
+
+    def __str__(self):  # NOQA: D105
+        return f"Journal extension for {self.journal.code}"
+
+
 def update_display_title(self, save=False):
     """Override for Issue.update_display_title."""
     if save:

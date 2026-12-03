@@ -285,6 +285,15 @@ WJS_ARTICLE_WITHDRAWN_PRESS_NOTIFICATION_ENABLED = {
     "JCOMAL": False,
 }
 
+# Digest of the papers accepted since the previous digest, sent to the press office on fixed weekdays.
+# Journals not listed here get no digest. Weekdays follow Python's date.weekday(): Monday=0 ... Sunday=6.
+# https://gitlab.sissamedialab.it/wjs/specs/-/issues/1099
+WJS_ACCEPTED_PAPERS_PRESS_DIGEST = {
+    "JCOM": {"recipients": ("jnews@sissamedialab.it",), "weekdays": (4,)},
+    "JCAP": {"recipients": ("jnews@sissamedialab.it", "liciaverde@gmail.com"), "weekdays": (2, 4)},
+    "JSTAT": {"recipients": ("jnews@sissamedialab.it",), "weekdays": (2, 4)},
+}
+
 TEMPLATES[0]["OPTIONS"]["context_processors"].append("wjs.jcom_profile.context_processors.date_format")
 TEMPLATES[0]["OPTIONS"]["context_processors"].append("wjs.themes.context_processors.wjs_themes_version")
 # TODO: drop this when going to production
