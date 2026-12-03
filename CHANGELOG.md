@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.18] - 2026-12-03
+
+- [specs#3512: Let import command have a different behavior when importing to a live system vs a dormant one](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3512) — feat(import): block re-import of an already-existing preprintid unless forced (!1676)
+
 ## [2.1.17] - 2026-12-01
 
 - [specs#3496: Investigate why affiliation is incomplete and what to do](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3496) — fix(wjs_review): hold JCAP papers with an incomplete corresponding-author affiliation (!1673)
