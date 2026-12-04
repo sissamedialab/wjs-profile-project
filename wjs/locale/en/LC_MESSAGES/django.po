@@ -2028,6 +2028,10 @@ msgstr ""
 msgid "Major revision"
 msgstr ""
 
+#: plugins/wjs_review/forms.py
+msgid "Not to be published"
+msgstr ""
+
 #: plugins/wjs_review/forms.py:1990
 msgid "Soundness of the methodology and arguments"
 msgstr ""
