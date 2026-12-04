@@ -2063,6 +2063,26 @@ class JCOMReportForm(BaseReportForm):
     )
 
 
+class JCAPReportForm(JCOMReportForm):
+    """
+    JCAP reviewer report: the JCOM form with the four short IoP-style recommendations.
+
+    The stored keys are the same as the JCOM ones (``publish``, ``revise_minor``, ``revise_major``, ``reject``), so
+    existing answers keep working (labels are resolved from the choices at render time) and
+    :py:meth:`BaseReportForm.clean` still requires a follow-up action when the recommendation is to revise.
+    """
+
+    RECOMMENDATION_CHOICES = [
+        ("", "---"),
+        ("publish", _("Accept")),
+        ("revise_minor", _("Minor revision")),
+        ("revise_major", _("Major revision")),
+        ("reject", _("Not to be published")),
+    ]
+    # The field must be redeclared: the parent builds it from its own ``RECOMMENDATION_CHOICES`` at class definition.
+    recommendation = forms.ChoiceField(choices=RECOMMENDATION_CHOICES, label=_("Recommendation"), required=True)
+
+
 class JQuantReportForm(BaseReportForm):
     EVALUATION_CHOICES = [
         ("", "---"),

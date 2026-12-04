@@ -1987,6 +1987,10 @@ msgstr "Revisão menor"
 msgid "Major revision"
 msgstr "Revisão maior"
 
+#: plugins/wjs_review/forms.py
+msgid "Not to be published"
+msgstr "Não deve ser publicado"
+
 #: plugins/wjs_review/forms.py:1990
 msgid "Soundness of the methodology and arguments"
 msgstr "Solidez da metodologia e dos argumentos"

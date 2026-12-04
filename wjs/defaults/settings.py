@@ -583,6 +583,7 @@ WJS_REVIEW_CUSTOM_REPORT_FORMS = {
     None: "plugins.wjs_review.forms.JCOMReportForm",
     "JCOM": "plugins.wjs_review.forms.JCOMReportForm",
     "JCOMAL": "plugins.wjs_review.forms.JCOMReportForm",
+    "JCAP": "plugins.wjs_review.forms.JCAPReportForm",
     "JQuant": "plugins.wjs_review.forms.JQuantReportForm",
 }
 
