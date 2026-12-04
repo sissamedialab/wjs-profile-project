@@ -18,6 +18,16 @@
 <form name="select_editor" method="post">
   {% csrf_token %}
   <div class="container mb-3">
+    {% for error in form.non_field_errors %}
+      <div class="alert alert-danger" role="alert">{{ error }}</div>
+    {% endfor %}
+    <h2 class="fs-4 mb-3">
+      {{ workflow.article.pk }} - {{ workflow.article.title }}
+      {% blocktranslate asvar article_page_label with article_pk=workflow.article.pk %}Article page for article {{ article_pk }}{% endblocktranslate %}
+      <a class="ms-2"
+         href="{% url "wjs_article_details" pk=workflow.pk %}"
+         title="{{ article_page_label }}"><i class="bi bi-clipboard2-data" aria-hidden="true"></i><span class="visually-hidden">{{ article_page_label }}</span></a>
+    </h2>
     {% if current_editor %}
       <div class="card mb-3">
         <div class="card-header">
@@ -33,12 +43,18 @@
     {% endif %}
     <div class="card mb-3">
       <div class="card-header">
-        <h2 class="card-title fs-4">{% translate "Select new editor" %}</h2>
+        <h2 id="select-editor-heading" class="card-title fs-4">{% translate "Select new editor" %}</h2>
       </div>
       <div class="card-body">
+        {% if snapshot_refreshed_message %}
+          <div class="alert alert-info" role="status">{{ snapshot_refreshed_message }}</div>
+        {% endif %}
+        <div class="d-flex justify-content-end mb-2">
+          {% include "wjs_review/automatic_assignment_audit/elements/scores_help.html" %}
+        </div>
         {% include "wjs_review/assign_editor/elements/editor_table.html" %}
         <!-- djlint:off -->
-        <div id="new-editor-form" style="display:none;">
+        <div id="new-editor-form" style="display:{% if preselected_editor_pk %}block{% else %}none{% endif %};">
         <!-- djlint:on -->
           {% include "wjs_review/assign_editor/elements/new_editor_form.html" %}
         </div>
@@ -52,6 +68,8 @@
 </form>
 <script>
   document.addEventListener("htmx:afterSwap", function(event) {
+    // Only the new-editor message swap replaces the editor textarea; the name search swap must keep it
+    if (event.detail.target.id !== "new-editor-form") return;
     if (tinyMCE && tinyMCE.get("id_note_for_new_editor")) tinyMCE.get("id_note_for_new_editor").remove();
   });
 </script>

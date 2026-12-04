@@ -51,7 +51,7 @@
           </dl>
           {% with candidates=audit.candidates.all %}
             {% if candidates %}
-              <h4 class="fs-6" id="audit-{{ audit.pk }}-candidates">{% translate "Editors sharing at least 1 keyword with the manuscript" %}</h4>
+              <h4 class="fs-6" id="audit-{{ audit.pk }}-candidates">{% if audit.algorithm == "manual" %}{% translate "Journal editors ranked by the assignment algorithm" %}{% else %}{% translate "Editors sharing at least 1 keyword with the manuscript" %}{% endif %}</h4>
               <div class="table-responsive"
                    role="region"
                    aria-labelledby="audit-{{ audit.pk }}-candidates"
