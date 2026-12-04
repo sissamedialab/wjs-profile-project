@@ -22,7 +22,14 @@ from utils.logger import get_logger
 from utils.setting_handler import get_setting
 
 from ..events.handlers import clear_cache
-from ..logic__production import AttachGalleys, JcomAssistantClient
+from ..logic__production import (
+    AttachGalleys,
+    JcomAssistantClient,
+    PublicationBundle,
+    PublicationBundleError,
+    get_publication_bundle_send_function,
+)
+from ..metadata_export.sftp import SFTPSendError
 from ..models import ArticleWorkflow
 from ..utils import guess_typesetted_texfile_name
 
@@ -44,6 +51,10 @@ class ReplaceSourceZipAndRegenerateGalleys:
     :class:`~..logic__production.FinishPublication` does, but it neither touches the FSM state
     nor injects identifiers into the TeX sources — the archive is stored as it is uploaded,
     since the client edits the archive that this same entry point served it.
+
+    For journals with a publication-bundle sender (``settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS``), the
+    galleys come out of a new publication bundle, which is stored and sent to the publisher again, as at publication;
+    a failed send rolls everything back (wjs/specs#3192).
     """
 
     workflow: ArticleWorkflow
@@ -57,10 +68,17 @@ class ReplaceSourceZipAndRegenerateGalleys:
     "Janeway's ``save_galley()``/``save_galley_image()`` need a request object."
 
     expected_galleys: list[str] = dataclasses.field(init=False)
-    "The galleys that this journal expects to be generated."
+    "The galleys that this journal expects to be generated (not used on the publication-bundle path)."
+
+    uses_publication_bundle: bool = dataclasses.field(init=False)
+    "Whether this journal's galleys come out of a publication bundle, sent to the publisher."
+
+    publication_bundle: PublicationBundle | None = dataclasses.field(init=False, default=None)
+    "Set when the bundle is generated (on the locked workflow)."
 
     def __post_init__(self):
         """Find out which galleys we should expect to find in the jcomassistant response."""
+        self.uses_publication_bundle = get_publication_bundle_send_function(self.workflow.article.journal) is not None
         self.expected_galleys = get_setting(
             setting_group_name="wjs_review",
             setting_name="expected_galleys",
@@ -76,7 +94,7 @@ class ReplaceSourceZipAndRegenerateGalleys:
         """
         if self.workflow.article.stage != STAGE_PUBLISHED:
             return (False, "Article is not published.")
-        if not self.expected_galleys:
+        if not self.expected_galleys and not self.uses_publication_bundle:
             return (False, "No galley is expected for this journal: nothing to generate.")
         return self.check_archive_belongs_to_article()
 
@@ -165,6 +183,11 @@ class ReplaceSourceZipAndRegenerateGalleys:
         :raises ValidationError: if jcomassistant cannot be reached / refuses the archive, or if
             the generated files could not be attached to the article.
         """
+        if self.uses_publication_bundle:
+            self.publication_bundle = PublicationBundle(workflow=self.workflow, user=self.user, request=self.request)
+            # Raises PublicationBundleError, which run() turns into a ValidationError after the rollback
+            return self.publication_bundle.generate_and_attach()
+
         try:
             response = JcomAssistantClient(
                 archive_with_files_to_process=self.workflow.publication_galleys_source_file,
@@ -295,21 +318,40 @@ class ReplaceSourceZipAndRegenerateGalleys:
         :raises ValidationError: if the article's galleys cannot be rebuilt (see
             :meth:`check_conditions` and :meth:`generate_galleys`).
         """
-        with transaction.atomic():
-            # Lock the workflow: two clients replacing the sources at once would race over the
-            # article's galleys.
-            self.workflow = ArticleWorkflow.objects.select_for_update().get(pk=self.workflow.pk)
-            green_light, reason = self.check_conditions()
-            if not green_light:
-                # Whatever check_conditions() refuses is about what the caller sent, so the API
-                # reports it as a bad request rather than as the generation failure below.
-                raise ValidationError(reason, code=INVALID_REQUEST_CODE)
-            self.store_source_zip()
-            galleys = self.generate_galleys()
-            self.attach_galleys(galleys)
-            # The article's page is cached, galleys included, so the site would go on serving the
-            # generation we have just replaced. Drop the cache only once these galleys are
-            # committed, or a concurrent request would just cache the previous ones again - this is
-            # the same handler that a publication runs, for the same reason.
-            transaction.on_commit(clear_cache)
+        try:
+            with transaction.atomic():
+                # Lock the workflow: two clients replacing the sources at once would race over the
+                # article's galleys.
+                self.workflow = ArticleWorkflow.objects.select_for_update().get(pk=self.workflow.pk)
+                green_light, reason = self.check_conditions()
+                if not green_light:
+                    # Whatever check_conditions() refuses is about what the caller sent, so the API
+                    # reports it as a bad request rather than as the generation failure below.
+                    raise ValidationError(reason, code=INVALID_REQUEST_CODE)
+                self.store_source_zip()
+                galleys = self.generate_galleys()
+                self.attach_galleys(galleys)
+                if self.publication_bundle is not None:
+                    # Last: if the publisher cannot be reached, nothing of this correction is kept.
+                    self.publication_bundle.send_to_publisher()
+                    self.publication_bundle.log_delivery()
+                # The article's page is cached, galleys included, so the site would go on serving the
+                # generation we have just replaced. Drop the cache only once these galleys are
+                # committed, or a concurrent request would just cache the previous ones again - this is
+                # the same handler that a publication runs, for the same reason.
+                transaction.on_commit(clear_cache)
+        except PublicationBundleError as exception:
+            self._discard_publication_bundle_files()
+            raise ValidationError(f"Galley generation failed. {exception}") from exception
+        except SFTPSendError as exception:
+            self._discard_publication_bundle_files()
+            raise ValidationError(f"Publication bundle not delivered to the publisher. {exception}") from exception
+        except Exception:
+            self._discard_publication_bundle_files()
+            raise
         return galleys
+
+    def _discard_publication_bundle_files(self):
+        """Remove the files that the bundle wrote to disk, once its transaction has been rolled back."""
+        if self.publication_bundle is not None:
+            self.publication_bundle.discard_written_files()

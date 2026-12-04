@@ -441,6 +441,29 @@ filtering exclusively through custom querysets in `managers.py`:
 monkeypatched onto Janeway's core manager rather than defined in `managers.py` — same pattern, different
 attachment point, because the target model belongs to Janeway core, not this plugin.
 
+## Galleys from jcomassistant & the publication bundle
+
+- **Every galley produced by jcomassistant (JA) is saved through `JAGalleySaver`** (`logic__production.py`), one
+  `save_<format>` method per `expected_galleys` format (`pdf`, `epub`, `html`, `xml`); PDF/EPUB/XML share
+  `_save_simple_galley()`, HTML adds body processing and image handling. `AttachGalleys` (proofs, publication, `/zip/`
+  API) and `PublicationBundle` compose a saver: don't add galley-saving code anywhere else.
+- **Every JA zip answer must carry exactly one service log** (`galleys-output.srvc_log`): `check_ja_service_log()`
+  fails on a missing log, on more than one, and on any `ERROR`/`CRITICAL` line. Only the service log is read, not the
+  per-format logs.
+- **Publication bundle (IOP journals, wjs/specs#3192).** A journal listed in
+  `settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS` (JCAP) does not use `expected_galleys` at publication:
+  `PublicationBundle` asks JA's `/api/v2/iop_bundle` (sources + `build_esms_zip()`), saves the bundle's PDF and XML as
+  galleys, stores the rest as a `core.File` labelled "Publication bundle" (without PDF, XML and ESMs; looked up only
+  through `PublicationBundle.get_stored_file()` — a documented deviation from the queryset rule, see D5 in
+  `docs/superpowers/plans/2026-11-10-iop-publication-bundle.md`), and sends the full bundle via SFTP
+  (`final-files`, under the name JA chose). The JA answer is nested: answer zip → `<name>.zip` (sent as it is) →
+  `<name>ej.zip` (PDF, XML, `images/`, ESMs).
+- **Order and failure handling.** `FinishPublication.run()`: generate → `update_state()` → send → EO "bundle
+  delivered" message (`log_delivery()`, already read by the EO) → `_log_operation()`, all in one transaction. A
+  failed generation or send rolls everything back; the exception is caught *outside* the transaction, the files
+  written to disk are removed (`discard_written_files()`), and the operator is emailed. The `/zip/` API
+  (`api/logic.py`) does the same on a correction and answers 502.
+
 ## Tests (`tests/`, plugin-specific conventions)
 
 Beyond the repo-wide rules in `.claude/rules/tests.md`:
@@ -452,6 +475,12 @@ Beyond the repo-wide rules in `.claude/rules/tests.md`:
   has a matching private `_foo_article(...)` helper doing the actual state mutation, callable directly when a
   test needs custom parameters (e.g. to skip email side effects between setup steps). When a test needs an
   article in a given workflow state, reach for the existing fixture in this chain before hand-rolling setup.
+- **JA is mocked twice over.** Part of the article fixture chain (up to `rfp_article`) pulls in
+  `mock_jcomassistant_post`, which patches `requests.post` for the *whole* test (any JA call answers the galley mock
+  zip); the session-wide dummy server `http_server` (`tests/test_helpers.py`, routes `/galleys`, `/iop_bundle`,
+  `/pubdata`, ...) is only reached by tests outside that chain (e.g. `published_article` in `test_api.py`). When a test
+  needs a specific JA answer, patch the `JcomAssistantClient` method directly. `create_mock_zip()` and
+  `create_mock_publication_bundle_zip()` build answers shaped like JA's.
 - **Factory-fixture pattern**: several fixtures return a callable rather than a fixed object
   (`create_note`/`create_user_message`/`zip_with_tex_with_query`) — `def _foo(...): ...` +
   `@pytest.fixture def foo(): return _foo`, letting tests call the fixture with custom args.

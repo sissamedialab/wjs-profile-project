@@ -1,7 +1,6 @@
 import glob
 import io
 import os
-import random
 import zipfile
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -654,9 +653,10 @@ def rfp_article(
 
 @pytest.fixture(scope="session")
 def http_server():
-    # we need a random port to avoid concurrency issues
-    random_port = random.randint(2702, 12702)  # ⇠ my birthday 🎂
-    server = ThreadedHTTPServer("localhost", random_port)
+    """Run a dummy jcomassistant server for the whole test session."""
+    # Port 0: the OS picks a free port, read back from `server.server.server_port`. A random port was not enough:
+    # pytest-randomly seeds `random` in the same way in every xdist worker, so all workers picked the same port.
+    server = ThreadedHTTPServer("localhost", 0)
     server.start()
     yield server
     server.stop()

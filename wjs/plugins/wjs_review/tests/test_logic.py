@@ -4846,6 +4846,29 @@ def test_reunite_divided_kwds(
 
 
 @pytest.mark.django_db
+def test_metadata_from_tex_posts_the_tex_file_as_text_plain(article: submission_models.Article):
+    """JA's /api/v2/texdata refuses any upload that is not a *.tex file sent as text/plain (jcomassistant !79)."""
+    texdata = MetadataFromTeX(workflow=article.articleworkflow)
+    response = requests.models.Response()
+    response.status_code = 200
+    response._content = b'{"title": "A title"}'
+    tex_source = BytesIO(b"\\documentclass{article}")
+
+    with (
+        patch.object(MetadataFromTeX, "_get_source_file", return_value=tex_source),
+        patch.object(requests, "post", return_value=response) as mocked_post,
+    ):
+        data = texdata.get_raw_data()
+
+    assert data == {"title": "A title"}, "The metadata should be returned"
+    assert mocked_post.call_args.kwargs["files"]["file"] == (
+        f"{article.journal.code}_{article.pk}.tex",
+        tex_source,
+        "text/plain",
+    ), "The TeX file must be named *.tex and sent as text/plain"
+
+
+@pytest.mark.django_db
 def test_sync_forms_enrichment(
     article_with_keywords: Article,
 ):

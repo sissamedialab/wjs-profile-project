@@ -5,6 +5,7 @@ import tarfile
 import threading
 import zipfile
 from http.server import HTTPServer, SimpleHTTPRequestHandler
+from typing import Optional
 
 import html2text
 from core.models import Workflow, WorkflowElement
@@ -154,6 +155,54 @@ def create_mock_zip():
     return inmemory_zip
 
 
+MOCK_BUNDLE_NAME = "jcap_2026_11_001"
+
+
+def create_mock_publication_bundle_zip(
+    name: str = MOCK_BUNDLE_NAME,
+    esms: Optional[dict[str, bytes]] = None,
+    service_log: Optional[str] = "DEBUG Dummy log\n",
+    with_bundle: bool = True,
+) -> bytes:
+    """
+    Create a zip shaped like the answer of jcomassistant's ``/api/v2/iop_bundle`` (specs#3192).
+
+    Mirrors ``iop_bundle_build()`` and ``generate_iop_zip_galley()`` in jcomassistant (MR !79):
+
+    - the answer: the service log, the per-step logs and the bundle ``<name>.zip``
+      (missing when JA could not build it);
+    - the bundle: the identification XML ``<name>info.xml`` and ``<name>ej.zip``;
+    - ``<name>ej.zip``: ``<name>.pdf``, ``<name>.xml``, ``images/`` and the ESMs, at its root.
+
+    :param esms: the ESMs to put into the bundle, as ``{file name: content}``.
+    :param service_log: the content of the service log; None to leave it out.
+    :param with_bundle: False to simulate a failed build (no ``<name>.zip``).
+    """
+    here = pathlib.Path(__file__).parent / "files"
+    ej_zip = io.BytesIO()
+    with zipfile.ZipFile(ej_zip, "w", zipfile.ZIP_DEFLATED) as ej:
+        ej.write(here / "galley-x.pdf", f"{name}.pdf")
+        ej.write(here / "galley-x.xml", f"{name}.xml")
+        ej.writestr("images/", "")
+        ej.writestr("images/cc-by.png", b"\x89PNG dummy")
+        for esm_name, content in (esms or {}).items():
+            ej.writestr(esm_name, content)
+
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as bundle_zip:
+        bundle_zip.writestr(f"{name}info.xml", f"<additional><article-id>{name}</article-id></additional>")
+        bundle_zip.writestr(f"{name}ej.zip", ej_zip.getvalue())
+
+    answer = io.BytesIO()
+    with zipfile.ZipFile(answer, "w", zipfile.ZIP_DEFLATED) as answer_zip:
+        if service_log is not None:
+            answer_zip.writestr("galleys-output.srvc_log", service_log)
+        answer_zip.writestr("galley_eng.iop_zip_log", "")
+        if with_bundle:
+            answer_zip.writestr(f"{name}.zip", bundle.getvalue())
+    return answer.getvalue()
+
+
 class CustomHTTPRequestHandler(SimpleHTTPRequestHandler):
     """Simple server suitable to simulate jcomassistant."""
 
@@ -174,6 +223,14 @@ class CustomHTTPRequestHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             inmemory_zip = create_mock_zip()
             self.wfile.write(inmemory_zip.read())
+        elif self.path == "/iop_bundle":
+            content_length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(content_length)
+            self.send_response(200)
+            self.send_header("Content-type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="iop-bundle-output.zip"')
+            self.end_headers()
+            self.wfile.write(create_mock_publication_bundle_zip())
         elif self.path == "/pubdata":
             content_length = int(self.headers.get("Content-Length", 0))
             self.rfile.read(content_length)
