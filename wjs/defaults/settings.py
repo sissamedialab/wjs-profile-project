@@ -224,6 +224,16 @@ WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS = {
     "JCAP": "plugins.wjs_review.metadata_export.publishers.send_zip_to_iop",
 }
 
+# Per-journal functions that send an article's publication bundle to the publisher (wjs/specs#3192).
+# A journal listed here takes the "publication bundle" path when the EO finishes publication (and when the
+# galleys of a published article are regenerated via the API): WJS asks jcomassistant for the bundle
+# (/api/v2/iop_bundle) instead of the `expected_galleys`, saves PDF and XML as galleys, stores the rest of the
+# bundle as a "Publication bundle" file, and sends the full bundle to the publisher; a failed send fails the
+# whole publication. Journals with no entry here are not affected; there is deliberately no `None` (default) key.
+WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS = {
+    "JCAP": "plugins.wjs_review.metadata_export.publishers.send_publication_bundle_to_iop",
+}
+
 # Per-journal SFTP endpoint for delivering the production export zip (wjs/specs#2972).
 # JCAP points at IOP's real server: host, username and host_key are not secrets, so they are set here.
 # The credentials (private_key_path/password) are empty here and must be supplied by an instance's own

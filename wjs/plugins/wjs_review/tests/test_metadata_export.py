@@ -1360,6 +1360,29 @@ def test_wjs_review_acceptance_zip_send_functions_jcap_entry_resolves():
     assert import_string(settings.WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS["JCAP"]) is publishers.send_zip_to_iop
 
 
+def test_send_publication_bundle_to_iop_delegates_to_sftp_transport():
+    """send_publication_bundle_to_iop is a thin wrapper: JCAP, final-files flow, the name chosen by JA."""
+    with mock.patch("plugins.wjs_review.metadata_export.publishers.sftp._send_via_sftp") as mock_send:
+        publishers.send_publication_bundle_to_iop(
+            article="the-article", zip_bytes=b"PK\x03\x04", remote_name="jcap_2026_11_001.zip"
+        )
+
+    mock_send.assert_called_once_with(
+        "the-article",
+        b"PK\x03\x04",
+        journal_code="JCAP",
+        flow="final-files",
+        remote_name="jcap_2026_11_001.zip",
+    )
+
+
+def test_wjs_review_publication_bundle_send_functions_jcap_entry_resolves():
+    """The shipped WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS["JCAP"] must resolve to the bundle sender."""
+    function_path = settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS["JCAP"]
+    assert import_string(function_path) is publishers.send_publication_bundle_to_iop, "Wrong JCAP bundle sender"
+    assert None not in settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS, "There must be no default sender"
+
+
 def test_wjs_review_iop_sftp_jcap_entry_has_both_flows():
     """The shipped WJS_REVIEW_IOP_SFTP["JCAP"] entry declares both remote_paths flows send_zip_to_iop needs."""
     jcap_config = settings.WJS_REVIEW_IOP_SFTP["JCAP"]

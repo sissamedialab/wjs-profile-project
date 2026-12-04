@@ -281,6 +281,7 @@ def decide_galley_label(file_name: str, file_mimetype: str):
         "application/pdf": "PDF",
         "application/pdf+zip": "PDF",
         "application/epub+zip": "EPUB",
+        "application/xml": "XML",
     }
     label = mime_to_extension.get(file_mimetype)
     if label is None:

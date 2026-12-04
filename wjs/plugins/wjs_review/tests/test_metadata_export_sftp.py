@@ -348,3 +348,41 @@ def test_send_via_sftp_cleanup_failure_does_not_mask_original_error(article, set
 
     assert str(exc_info.value.__cause__) == "connection lost", "cleanup error must not replace the original one"
     mock_sftp_client.remove.assert_called_once()
+
+
+@pytest.mark.django_db
+def test_send_via_sftp_uses_the_given_remote_name_without_ms_no(article, settings):
+    """With ``remote_name`` the file is uploaded under that name, and no ms_no is needed (specs#3192)."""
+    settings.WJS_REVIEW_IOP_SFTP = {"JCAP": {**SFTP_TEST_SETTINGS["JCAP"], "atomic_rename": False}}
+    article.articleworkflow.delete()
+    article.refresh_from_db()
+    zip_bytes = b"pretend-bundle-bytes"
+    mock_ssh_client, mock_sftp_client = _mock_ssh_client_with_sftp()
+
+    with mock.patch(
+        "plugins.wjs_review.metadata_export.sftp.paramiko.SSHClient",
+        return_value=mock_ssh_client,
+    ):
+        sftp._send_via_sftp(
+            article, zip_bytes, journal_code="JCAP", flow="final-files", remote_name="jcap_2026_11_001.zip"
+        )
+
+    final_path = "partner-sissa/jcap/final-files/jcap_2026_11_001.zip"
+    mock_sftp_client.open.assert_called_once_with(final_path, "wb")
+    written_handle = mock_sftp_client.open.return_value.__enter__.return_value
+    written_handle.write.assert_called_once_with(zip_bytes)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("remote_name", ("", "../jcap.zip", "sub/jcap.zip"))
+def test_send_via_sftp_refuses_a_remote_name_that_is_not_a_plain_file_name(article, settings, remote_name):
+    """A remote name must be a plain file name: it is never allowed to leave the configured folder."""
+    settings.WJS_REVIEW_IOP_SFTP = SFTP_TEST_SETTINGS
+
+    with mock.patch("plugins.wjs_review.metadata_export.sftp.paramiko.SSHClient") as mock_ssh_client_class:
+        with pytest.raises(sftp.SFTPSendError, match="remote name"):
+            sftp._send_via_sftp(
+                article, b"zip-bytes", journal_code="JCAP", flow="final-files", remote_name=remote_name
+            )
+
+    mock_ssh_client_class.assert_not_called()

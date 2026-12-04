@@ -45,7 +45,9 @@ class MetadataFromTeX:
         # publication (when the source file is AW.publication_galleys_source_file), but even if we do, title and
         # abstract should be the same in the two source files.
         tex_source_file = self._get_source_file()
-        files = {"file": tex_source_file}
+        # JA refuses any upload that is not named *.tex and sent as text/plain (as for pubdata)
+        tex_source_name = f"{self.workflow.article.journal.code}_{self.workflow.article.id}.tex"
+        files = {"file": (tex_source_name, tex_source_file, "text/plain")}
         url = f"{settings.JCOMASSISTANT_URL}texdata"
         response = requests.post(url=url, files=files, timeout=60)
         if response.status_code not in (HTTPStatus.OK, HTTPStatus.PARTIAL_CONTENT):

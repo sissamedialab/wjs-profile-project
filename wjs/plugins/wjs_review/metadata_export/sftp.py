@@ -1,4 +1,4 @@
-"""SFTP transport for delivering the production export zip to a publisher.
+"""SFTP transport for delivering a zip (production export or publication bundle) to a publisher.
 
 Settings-driven, per ``(journal_code, flow)`` (``settings.WJS_REVIEW_IOP_SFTP``, see
 ``wjs/defaults/settings.py``). Key-based auth (``private_key_path``) takes precedence when
@@ -21,6 +21,7 @@ synchronous and may run while the caller holds a DB transaction, so a hung serve
 fast as ``SFTPSendError`` rather than block indefinitely.
 """
 
+from pathlib import PurePosixPath
 from typing import Optional
 
 import paramiko
@@ -74,8 +75,19 @@ def _remove_quietly(sftp_client: paramiko.SFTPClient, path: str) -> None:
         logger.warning("could not remove partial SFTP upload %r: %s", path, exc)
 
 
-def _send_via_sftp(article: Article, zip_bytes: bytes, *, journal_code: str, flow: str) -> None:
+def _send_via_sftp(
+    article: Article,
+    zip_bytes: bytes,
+    *,
+    journal_code: str,
+    flow: str,
+    remote_name: Optional[str] = None,
+) -> None:
     """Upload ``zip_bytes`` to the configured SFTP endpoint for ``(journal_code, flow)``.
+
+    The remote file is called ``{ms_no}.zip``, unless ``remote_name`` is given: then that name is used as it is
+    (it must be a plain file name), and the article needs no ms_no. The publication bundle uses it, because its
+    name is chosen by jcomassistant (specs#3192).
 
     With ``atomic_rename`` (the default), uploads to a temporary remote name
     (``.{ms_no}.zip.part``) and renames it to its final name (``{ms_no}.zip``) only after the
@@ -93,13 +105,17 @@ def _send_via_sftp(article: Article, zip_bytes: bytes, *, journal_code: str, flo
     if remote_dir is None:
         raise SFTPSendError(f"no SFTP remote path configured for flow {flow!r} (journal {journal_code!r})")
 
-    ms_no = mappers.map_ms_no(article)
-    if not ms_no:
-        raise SFTPSendError(
-            f"article {article.pk} has no ms_no (ArticleWorkflow.preprint_id); cannot name the remote file",
-        )
-
-    final_name = f"{ms_no}.zip"
+    if remote_name is not None:
+        if not remote_name or remote_name != PurePosixPath(remote_name).name or remote_name in (".", ".."):
+            raise SFTPSendError(f"invalid remote name {remote_name!r}: it must be a plain file name")
+        final_name = remote_name
+    else:
+        ms_no = mappers.map_ms_no(article)
+        if not ms_no:
+            raise SFTPSendError(
+                f"article {article.pk} has no ms_no (ArticleWorkflow.preprint_id); cannot name the remote file",
+            )
+        final_name = f"{ms_no}.zip"
     temp_path = f"{remote_dir}/.{final_name}.part"
     final_path = f"{remote_dir}/{final_name}"
     atomic_rename = config.get("atomic_rename", True)
