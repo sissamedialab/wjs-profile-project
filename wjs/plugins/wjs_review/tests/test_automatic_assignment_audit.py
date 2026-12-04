@@ -4,8 +4,12 @@ import re
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
+from identifiers.models import Identifier
 from submission.models import Article
 
 from ..models import (
@@ -108,20 +112,6 @@ def test_audit_page_lists_own_journal_rows(article, editors, eo_user, journal_fa
 
 
 @pytest.mark.django_db
-def test_audit_page_filters_by_matched_by_keyword(article, editors, director):
-    """The matched-by-keyword filter narrows the list (directors may use the page too)."""
-    _make_audit(article, editors[0])
-    keyword_match = _make_audit(article, editors[1], matched_by_keyword=True)
-    client = Client()
-    client.force_login(director)
-
-    response = client.get(reverse("wjs-automatic-assignment-audit"), {"matched_by_keyword": "true"})
-
-    assert response.status_code == 200, "directors may see the audit"
-    assert list(response.context["audits"]) == [keyword_match], "only keyword-matched rows"
-
-
-@pytest.mark.django_db
 def test_audit_page_filters_by_editor(article, editors, eo_user):
     """The editor filter narrows the list to the chosen editor."""
     _make_audit(article, editors[0])
@@ -165,6 +155,7 @@ def test_audit_page_shows_keyword_score(article, editors, eo_user):
     headers = _header_names(content)
     score_index = headers.index("Keyword score")
     assert headers[score_index - 1] == "Max keyword weight", "score column follows the max keyword weight column"
+    assert headers[score_index + 1] == "Workload cap", "workload cap follows the score column"
     score_cells = []
     for row in re.findall(r"<tr[^>]*>(.*?)</tr>", content, re.S):
         cells = [c.strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
@@ -190,8 +181,8 @@ def _make_candidate(audit, editor, position, **kwargs):
 
 
 @pytest.mark.django_db
-def test_audit_list_title_links_to_the_article_audit(article, editors, eo_user):
-    """The title opens the per-article audit and no longer links to the status page."""
+def test_audit_list_manuscript_links_to_the_article_audit(article, editors, eo_user):
+    """The preprint ID opens the per-article audit and no longer links to the status page."""
     _make_audit(article, editors[0])
     client = Client()
     client.force_login(eo_user)
@@ -200,10 +191,9 @@ def test_audit_list_title_links_to_the_article_audit(article, editors, eo_user):
 
     audit_url = reverse("wjs-automatic-assignment-audit-article", args=(article.pk,))
     status_url = reverse("wjs_article_details", args=(article.articleworkflow.pk,))
-    assert re.search(rf'<a href="{audit_url}[^"]*">[^<]*{article.pk} - ', content), "the title links to the audit view"
-    assert not re.search(
-        rf'<a href="{status_url}">[^<]*{article.pk} - ', content
-    ), "the title no longer links to the status"
+    preprint_id = article.articleworkflow.preprint_id
+    assert re.search(rf'<a href="{audit_url}[^"]*">\s*{preprint_id}\s*</a>', content), "the ID links to the audit view"
+    assert not re.search(rf'<a href="{status_url}">[^<]*{preprint_id}', content), "no link to the status page"
 
 
 @pytest.mark.django_db
@@ -363,15 +353,16 @@ def test_audit_list_headers_are_abbreviated_with_the_full_name_for_assistive_tec
     content = client.get(reverse("wjs-automatic-assignment-audit")).content.decode()
 
     assert (
-        '<th scope="col"><abbr title="Keyword score" aria-hidden="true">KW score</abbr>'
+        '<th scope="col"><abbr title="Keyword score" aria-hidden="true">Kwd score</abbr>'
         '<span class="visually-hidden">Keyword score</span></th>'
     ) in content, "visible abbreviation with title, full name hidden visually only"
     assert _header_names(content) == [
         "Date",
-        "Article",
+        "Manuscript",
         "Article page",
+        "Rank",
         "Editor",
-        "Matched by keyword",
+        "Selection",
         "Matching keywords",
         "Max keyword weight",
         "Keyword score",
@@ -383,7 +374,7 @@ def test_audit_list_headers_are_abbreviated_with_the_full_name_for_assistive_tec
 
 @pytest.mark.django_db
 def test_audit_list_has_one_cell_per_column_and_no_article_page_button(article, editors, eo_user):
-    """The title cell holds only the audit link; no cell links to the article page."""
+    """The manuscript cell holds only the audit link; no cell links to the article page."""
     _make_audit(article, editors[0])
     client = Client()
     client.force_login(eo_user)
@@ -500,10 +491,11 @@ SCORES_EXPLAINED = (
     "Algorithm",
     "Matched by keyword",
     "Rank",
+    "Selection",
     "Outcome",
-    "Matching keywords",
+    "Matching keywords (Matching Kwds)",
     "Max keyword weight",
-    "Keyword score",
+    "Keyword score (Kwd score)",
     "Workload cap",
     "Available workload",
     "Available (30-day)",
@@ -633,3 +625,359 @@ def test_audit_link_hidden_from_director_author(article, editors, director):
     article.authors.add(director.janeway_account)
 
     assert not user_can_view_assignment_audit({}, workflow, director, editors[0])
+
+
+def _audited(client, **params):
+    """Return the audits shown by the list page for the given GET parameters."""
+    response = client.get(reverse("wjs-automatic-assignment-audit"), params)
+    assert response.status_code == 200, f"the list page renders for {params}"
+    return response, list(response.context["audits"])
+
+
+@pytest.mark.django_db
+def test_audit_page_filters_by_preprint_id(article, editors, eo_user):
+    """The preprint ID filter accepts <journal code>_<article id> and the bare article id."""
+    other = Article.objects.create(journal=article.journal, title="Other", owner=editors[0])
+    wanted = _make_audit(article, editors[0])
+    _make_audit(other, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    _, audits = _audited(client, preprint_id=f"{article.journal.code}_{article.pk}")
+    assert audits == [wanted], "preprint id finds only that article's rows"
+
+    _, audits = _audited(client, preprint_id=str(article.pk))
+    assert audits == [wanted], "the bare article id works too"
+
+
+@pytest.mark.django_db
+def test_audit_page_preprint_id_unknown_shows_the_empty_row(article, editors, eo_user):
+    """An unknown preprint ID shows no rows and the empty-list message."""
+    _make_audit(article, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    response, audits = _audited(client, preprint_id=f"{article.journal.code}_999999")
+
+    assert audits == [], "no row for an unknown id"
+    assert "No automatic assignments recorded." in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_audit_page_preprint_id_combines_with_editor_and_dates(article, editors, eo_user):
+    """Preprint ID, editor and dates narrow the list together."""
+    other = Article.objects.create(journal=article.journal, title="Other", owner=editors[0])
+    wanted = _make_audit(article, editors[0])
+    same_article_other_editor = _make_audit(article, editors[1])
+    _make_audit(other, editors[0])
+    today = timezone.localdate().isoformat()
+    preprint_id = f"{article.journal.code}_{article.pk}"
+    client = Client()
+    client.force_login(eo_user)
+
+    _, audits = _audited(client, preprint_id=preprint_id, editor=editors[0].pk, from_date=today, to_date=today)
+    assert audits == [wanted], "all the filters apply together"
+
+    _, audits = _audited(client, preprint_id=preprint_id, from_date="2999-01-01")
+    assert audits == [], "a date in the future excludes everything"
+
+    _, audits = _audited(client, preprint_id=preprint_id)
+    assert audits == [same_article_other_editor, wanted], "dropping editor and dates widens the list"
+
+
+@pytest.mark.django_db
+def test_audit_page_preprint_id_does_not_match_another_journal(article, editors, eo_user, journal_factory):
+    """Searching the preprint ID or the bare id of another journal's article shows nothing."""
+    other_journal = journal_factory("JOTHER")
+    other_article = Article.objects.create(journal=other_journal, title="Other", owner=editors[0])
+    _make_audit(other_article, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    _, audits = _audited(client, preprint_id=f"JOTHER_{other_article.pk}")
+    assert audits == [], "another journal's preprint id finds nothing"
+
+    _, audits = _audited(client, preprint_id=str(other_article.pk))
+    assert audits == [], "its bare id finds nothing in the current journal"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", ("abc", "CODE_"))
+def test_audit_page_preprint_id_non_numeric_does_not_crash(article, editors, eo_user, value):
+    """A non-numeric preprint ID renders the page with no rows."""
+    _make_audit(article, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    value = value.replace("CODE_", f"{article.journal.code}_")
+    _, audits = _audited(client, preprint_id=value)
+
+    assert audits == [], "nothing matches a non-numeric value"
+
+
+@pytest.mark.django_db
+def test_audit_filter_form_has_no_algorithm_or_matched_by_keyword(article, editors, eo_user):
+    """The filter form has exactly editor, preprint ID and the two dates."""
+    client = Client()
+    client.force_login(eo_user)
+
+    response, _ = _audited(client)
+
+    fields = list(response.context["filter"].form.fields)
+    assert fields == ["editor", "preprint_id", "from_date", "to_date"], "the filters of the list"
+
+
+@pytest.mark.parametrize("author_kind", ("frozen_author", "correspondence_author_only"))
+@pytest.mark.django_db
+def test_audit_list_preprint_search_hides_director_authored_papers(article, editors, director, author_kind):
+    """A director searching the preprint ID of their own paper gets no row."""
+    _make_audit(article, editors[0])
+    _make_author(article, director, author_kind)
+    client = Client()
+    client.force_login(director)
+
+    _, audits = _audited(client, preprint_id=f"{article.journal.code}_{article.pk}")
+
+    assert audits == [], "director-authored papers stay hidden"
+
+
+def _rows(content: str) -> list[list[str]]:
+    """Return the stripped cell texts of each body row."""
+    body = re.search(r"<tbody>(.*?)</tbody>", content, re.S).group(1)
+    return [
+        [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        for row in re.findall(r"<tr[^>]*>(.*?)</tr>", body, re.S)
+    ]
+
+
+def _list_content(user, **params) -> str:
+    client = Client()
+    client.force_login(user)
+    return client.get(reverse("wjs-automatic-assignment-audit"), params).content.decode()
+
+
+@pytest.mark.django_db
+def test_audit_list_rank_is_the_rank_of_the_selected_candidate(article, editors, eo_user):
+    """Rank is the rank of the selected candidate, for automatic and manual rounds alike."""
+    automatic = _make_audit(article, editors[0])
+    _make_candidate(automatic, editors[0], 1)
+    _make_candidate(automatic, editors[1], 2)
+    manual = _make_audit(article, editors[1], algorithm=AutomaticAssignmentAudit.Algorithms.MANUAL)
+    _make_candidate(manual, editors[0], 1, selected=False)
+    _make_candidate(manual, editors[1], 6, selected=True)
+
+    content = _list_content(eo_user)
+    rows = _rows(content)
+
+    rank_index = _header_names(content).index("Rank")
+    assert [row[rank_index] for row in rows] == ["6", "1"], "newest (manual) first, each with its selected rank"
+
+
+@pytest.mark.django_db
+def test_audit_list_rank_is_a_dash_without_a_selected_candidate_or_rank(article, editors, eo_user):
+    """No candidates, or a manual pick without a rank, shows a dash."""
+    _make_audit(article, editors[0])
+    manual = _make_audit(article, editors[1], algorithm=AutomaticAssignmentAudit.Algorithms.MANUAL)
+    _make_candidate(manual, editors[1], 1, rank=None, selected=True)
+
+    content = _list_content(eo_user)
+    rows = _rows(content)
+
+    rank_index = _header_names(content).index("Rank")
+    assert [row[rank_index] for row in rows] == ["—", "—"], "no selected candidate or no rank shows a dash"
+
+
+@pytest.mark.django_db
+def test_audit_list_selection_column(article, editors, eo_user):
+    """Manual rounds read Manual, everything else Automatic."""
+    _make_audit(article, editors[0])
+    _make_audit(article, editors[1], algorithm=AutomaticAssignmentAudit.Algorithms.MANUAL)
+
+    content = _list_content(eo_user)
+    rows = _rows(content)
+
+    selection_index = _header_names(content).index("Selection")
+    assert [row[selection_index] for row in rows] == ["Manual", "Automatic"], "newest (manual) first"
+
+
+@pytest.mark.django_db
+def test_audit_list_manuscript_shows_the_preprint_id_and_no_title(article, editors, eo_user):
+    """The manuscript cell is the preprint ID, linking to the article audit with the GET parameters, no title."""
+    _make_audit(article, editors[0])
+    editor_pk = editors[0].pk
+
+    content = _list_content(eo_user, editor=editor_pk)
+
+    rows = _rows(content)
+    preprint_id = f"{article.journal.code}_{article.pk}"
+    assert rows[0][1] == preprint_id, "the manuscript cell is the preprint id"
+    audit_url = reverse("wjs-automatic-assignment-audit-article", args=(article.pk,))
+    assert re.search(rf'<a href="{audit_url}\?editor={editor_pk}">', content), "the link keeps the GET parameters"
+    assert article.title not in "".join(rows[0]), "the title is not in the row"
+
+
+@pytest.mark.django_db
+def test_audit_list_columns_follow_the_1325_order(article, editors, eo_user):
+    """Column order, abbreviations and one cell (and colspan) per column."""
+    content = _list_content(eo_user)
+    headers = [
+        "Date",
+        "Manuscript",
+        "Article page",
+        "Rank",
+        "Editor",
+        "Selection",
+        "Matching keywords",
+        "Max keyword weight",
+        "Keyword score",
+        "Workload cap",
+        "Available workload",
+        "Available (30-day)",
+    ]
+    assert _header_names(content) == headers, "column order"
+    assert ">Matching Kwds</abbr>" in content, "short name of the matching keywords"
+    assert ">Kwd score</abbr>" in content, "short name of the keyword score"
+    assert "Matched by keyword" not in _header_names(content), "no matched-by-keyword column"
+    assert re.search(rf'<td colspan="{len(headers)}">No automatic assignments recorded', content), "empty-row colspan"
+
+    _make_audit(article, editors[0])
+    assert all(len(row) == len(headers) for row in _rows(_list_content(eo_user))), "one cell per column"
+
+
+@pytest.mark.django_db
+def test_audit_list_queries_do_not_grow_with_the_rows(article, editors, eo_user):
+    """Rank comes from an annotation: the query count does not depend on the number of rows."""
+
+    def _count() -> int:
+        with CaptureQueriesContext(connection) as queries:
+            _list_content(eo_user)
+        return len(queries)
+
+    audit = _make_audit(article, editors[0])
+    _make_candidate(audit, editors[0], 1)
+    _count()  # warm the caches (settings, site, ...) so that only the per-row queries are compared
+    one_row = _count()
+    for _i in range(4):
+        audit = _make_audit(article, editors[1])
+        _make_candidate(audit, editors[1], 1)
+
+    assert _count() == one_row, "the query count does not grow with the rows"
+
+
+def _help_content(eo_user) -> str:
+    client = Client()
+    client.force_login(eo_user)
+    return client.get(reverse("wjs-automatic-assignment-audit")).content.decode()
+
+
+@pytest.mark.django_db
+def test_article_audit_summary_follows_the_list_order(article, editors, eo_user):
+    """The summary of a round lists its fields in the order of the list columns (cap before available)."""
+    _make_audit(article, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    content = client.get(reverse("wjs-automatic-assignment-audit-article", args=(article.pk,))).content.decode()
+
+    summary = content.split('<dl class="row mb-3">', 1)[1].split("</dl>", 1)[0]
+    labels = [re.sub(r"<[^>]+>|\s+", " ", t).strip() for t in re.findall(r"<dt[^>]*>(.*?)</dt>", summary, re.S)]
+    assert labels == [
+        "Editor",
+        "Matched by keyword",
+        "Matching keywords",
+        "Max keyword weight",
+        "Keyword score",
+        "Workload cap",
+        "Available workload",
+        "Available (30-day)",
+    ]
+
+
+@pytest.mark.django_db
+def test_scores_help_explains_the_selection_and_the_manual_rank(article, editors, eo_user):
+    """The help has a Selection entry (Automatic / Manual) and no longer says rank 1 is always the editor picked."""
+    _make_audit(article, editors[0], algorithm=AutomaticAssignmentAudit.Algorithms.MANUAL)
+
+    content = _help_content(eo_user)
+
+    modal = re.search(r'id="audit-scores-help".*?<h3 class="fs-5">Selection</h3>(.*?)</dl>', content, re.S).group(1)
+    entries = {
+        re.sub(r"<[^>]+>|\s+", " ", dt).strip(): re.sub(r"<[^>]+>|\s+", " ", dd).strip()
+        for dt, dd in re.findall(r"<dt[^>]*>(.*?)</dt>\s*<dd[^>]*>(.*?)</dd>", modal, re.S)
+    }
+    assert "Selection" in entries, "a Selection entry"
+    assert "picked by the assignment algorithm" in entries["Selection"], "Automatic is explained"
+    assert "chosen by the EO or the director" in entries["Selection"], "Manual is explained"
+    assert "Rank 1 is the editor picked" not in content, "true only for automatic selections"
+    assert "rank the algorithm gave the chosen editor" in entries["Rank"], "the manual rank is explained"
+    assert "no ranked candidate" in entries["Rank"], "the dash for rounds without ranked candidates is explained"
+
+
+@pytest.mark.django_db
+def test_scores_help_shows_the_short_column_names(article, editors, eo_user):
+    """The renamed terms show the short name used in the list header next to them."""
+    _make_audit(article, editors[0])
+
+    content = _help_content(eo_user)
+
+    assert "Matching keywords (Matching Kwds)" in content, "short name next to the matching keywords term"
+    assert "Keyword score (Kwd score)" in content, "short name next to the keyword score term"
+
+
+def _two_identifiers(article):
+    """Give the article two identifiers, as the real ones have (preprint id, arXiv, DOI); return the DOI."""
+    Identifier.objects.create(article=article, id_type="pubid", identifier=f"JCOM_{article.pk}_pubid")
+    return Identifier.objects.create(
+        article=article, id_type="doi", identifier=f"10.22323/two-{article.pk}"
+    ).identifier
+
+
+@pytest.mark.django_db
+def test_audit_page_preprint_id_lists_each_round_once_for_an_article_with_many_identifiers(article, editors, eo_user):
+    """A multi-identifier article shows each of its rounds exactly once, whatever the search form."""
+    identifier = _two_identifiers(article)
+    assert article.identifier_set.count() == 2, "the article has more than one identifier"
+    other = Article.objects.create(journal=article.journal, title="Other", owner=editors[0])
+    older = _make_audit(article, editors[0])
+    newer = _make_audit(article, editors[1])
+    _make_audit(other, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    for value in (
+        f"{article.journal.code}_{article.pk}",
+        str(article.pk),
+        identifier,
+        f" {article.journal.code}_{article.pk} ",
+    ):
+        response, audits = _audited(client, preprint_id=value)
+        assert audits == [newer, older], f"each round once for {value!r}"
+        assert response.context["paginator"].count == 2, f"the page count is not inflated for {value!r}"
+
+
+@pytest.mark.django_db
+def test_audit_page_preprint_id_identifier_of_another_article_finds_only_that_article(article, editors, eo_user):
+    """Searching an identifier substring of another article returns only that article's rows."""
+    other = Article.objects.create(journal=article.journal, title="Other", owner=editors[0])
+    Identifier.objects.create(article=other, id_type="doi", identifier="10.22323/unique-marker-xyz")
+    _make_audit(article, editors[0])
+    wanted = _make_audit(other, editors[0])
+    client = Client()
+    client.force_login(eo_user)
+
+    _, audits = _audited(client, preprint_id="unique-marker-xyz")
+
+    assert audits == [wanted], "only the article carrying the identifier"
+
+
+@pytest.mark.django_db
+def test_audit_page_preprint_id_empty_returns_everything(article, editors, eo_user):
+    """An empty preprint ID is no filter."""
+    first = _make_audit(article, editors[0])
+    second = _make_audit(article, editors[1])
+    client = Client()
+    client.force_login(eo_user)
+
+    _, audits = _audited(client, preprint_id="")
+
+    assert audits == [second, first], "everything, newest first"

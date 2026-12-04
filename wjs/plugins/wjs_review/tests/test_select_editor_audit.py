@@ -1129,8 +1129,19 @@ def test_audit_list_shows_manual_row_figures(article, editors, eo_user):
 
     soup = BeautifulSoup(client.get(reverse("wjs-automatic-assignment-audit")).content.decode(), "html.parser")
 
+    headers = [th.get_text(strip=True) for th in soup.select("table thead th")]
     cells = [td.get_text(strip=True) for td in soup.select("table tbody tr")[0].select("td")]
-    assert cells[5:] == ["3", "—", "50%", "9", "4", "6"], "count, max weight (unknown), score, cap, workload, 30d"
+    first_figure = next(i for i, header in enumerate(headers) if header.startswith("Matching"))
+    assert cells[first_figure:] == [
+        "3",
+        "—",
+        "50%",
+        "9",
+        "4",
+        "6",
+    ], "count, max weight (unknown), score, cap, workload, 30d"
+    assert cells[next(i for i, header in enumerate(headers) if header == "Rank")] == "1", "the pick's rank"
+    assert cells[next(i for i, header in enumerate(headers) if header == "Selection")] == "Manual", "a manual round"
 
 
 def test_editor_keywords_visibility_setting_and_filter_are_gone():
@@ -1333,14 +1344,14 @@ def test_page_lists_the_current_editor_marked_and_not_selectable(
     soup = _soup(response)
     assert current in {c.editor for c in response.context["candidates"]}, "current editor listed"
     assert current in {c.editor for c in load_snapshot(eo_client.session, selection_article)}, "and stored"
-    assert "[ current editor ]" in _editor_cell(soup, current), "current editor marker"
-    assert "[ past editor ]" not in _editor_cell(soup, current), "no past editor marker on the current editor"
+    assert "current editor" in _editor_cell(soup, current), "current editor marker"
+    assert "past editor" not in _editor_cell(soup, current), "no past editor marker on the current editor"
     radio = _radio(soup, current)
     assert radio.has_attr("disabled"), "current editor not selectable"
     assert not radio.has_attr("hx-get"), "no htmx request for the current editor"
     assert soup.select_one(f"label[for=selected-editor-{current.pk}]"), "accessible label kept"
     assert not _radio(soup, editors[0]).has_attr("disabled"), "other editors selectable"
-    assert "[ current editor ]" not in _editor_cell(soup, editors[0]), "marker only on the current editor"
+    assert "current editor" not in _editor_cell(soup, editors[0]), "marker only on the current editor"
     assert editors[2] not in {c.editor for c in response.context["candidates"]}, "authors not listed"
 
 
@@ -1399,7 +1410,7 @@ def test_first_assignment_has_no_current_editor_row(review_settings, submitted_a
     workflow.save()
     url = _select_editor_url(submitted_article)
     response = eo_client.get(url)
-    assert "[ current editor ]" not in response.content.decode(), "no current editor marker"
+    assert "current editor" not in response.content.decode(), "no current editor marker"
 
     eo_client.post(url, _confirm_data(editors[0]))
 
@@ -1418,10 +1429,10 @@ def test_consecutive_manual_selections_keep_the_outgoing_editor(selection_articl
 
     soup = _soup(eo_client.get(url))
 
-    assert "[ past editor ]" in _editor_cell(soup, editors[0]), "A is a past editor"
-    assert "[ past editor ]" in _editor_cell(soup, editors[1]), "B is a past editor"
-    assert "[ current editor ]" in _editor_cell(soup, editors[2]), "C is the current editor"
-    assert "[ past editor ]" not in _editor_cell(soup, editors[2]), "current wins over past"
+    assert "past editor" in _editor_cell(soup, editors[0]), "A is a past editor"
+    assert "past editor" in _editor_cell(soup, editors[1]), "B is a past editor"
+    assert "current editor" in _editor_cell(soup, editors[2]), "C is the current editor"
+    assert "past editor" not in _editor_cell(soup, editors[2]), "current wins over past"
     assert _radio(soup, editors[2]).has_attr("disabled"), "C not selectable"
     rounds = list(AutomaticAssignmentAudit.objects.filter(article=selection_article).order_by("pk"))
     assert len(rounds) == 3, "one round per selection"
@@ -1491,7 +1502,7 @@ def test_refresh_lists_the_current_editor_marked_and_disabled(selection_article,
 
     soup = _soup(response)
     assert REFRESHED_MESSAGE in response.content.decode(), "refresh path taken"
-    assert "[ current editor ]" in _editor_cell(soup, current), "current editor marked"
+    assert "current editor" in _editor_cell(soup, current), "current editor marked"
     assert _radio(soup, current).has_attr("disabled"), "current editor not selectable"
 
 

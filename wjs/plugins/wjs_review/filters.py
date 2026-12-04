@@ -9,7 +9,8 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from django_filters.fields import ModelChoiceField
-from journal.models import Issue
+from identifiers.models import Identifier
+from journal.models import Issue, Journal
 from plugins.wjs_submission.models import AccessMode, ArticleSubmission, Collaboration
 from submission.models import Article, Keyword, Section
 from utils.setting_handler import get_setting
@@ -82,7 +83,35 @@ def status_choices(is_pending: bool) -> list[tuple[str, str]]:
     )
 
 
+def filter_by_article_identifiers(queryset: QuerySet, journal: Journal, field_name: str, value: str) -> QuerySet:
+    """
+    Filter by article's identifier by substring, and id by exact match.
+
+    The value may be a preprint-id (``<journal code>_<article id>``): the journal code is stripped to get the id.
+
+    :param queryset: the queryset to filter
+    :param journal: the journal whose code is stripped from the value
+    :param field_name: target article foreign key field name
+    :param value: the value to filter
+
+    :return: the filtered queryset
+    """
+    if value:
+        # A subquery, not a join on the identifiers: the join would repeat a row once per identifier of the article
+        # when the exact id matches.
+        filters = Q(**{f"{field_name}__in": Identifier.objects.filter(identifier__icontains=value).values("article")})
+        try:
+            value = value.replace(f"{journal.code}_", "")
+            filters |= Q(**{f"{field_name}__id": int(value)})
+        except ValueError:
+            pass
+        return queryset.filter(filters)
+    return queryset
+
+
 class BaseArticleWorkflowFilter(django_filters.FilterSet):
+    """Filters shared by the article workflow lists (title, preprint ID/DOI, authors, keywords, status, ...)."""
+
     template_name = "wjs_review/lists/elements/filters_base.html"
 
     article = django_filters.CharFilter(field_name="article", method="filter_article", label=_("Title"))
@@ -261,17 +290,7 @@ class BaseArticleWorkflowFilter(django_filters.FilterSet):
         :return: the filtered queryset
         :rtype: QuerySet
         """
-        if value:
-            filters = Q(**{f"{name}__identifier__identifier__icontains": value})
-            try:
-                # We might get the preprint-id (AW.preprint_id);
-                # if so, we can strip the journal code to get the article id
-                value = value.replace(f"{self._journal.code}_", "")
-                filters |= Q(**{f"{name}__id": int(value)})
-            except ValueError:
-                pass
-            return queryset.filter(filters)
-        return queryset
+        return filter_by_article_identifiers(queryset, self._journal, name, value)
 
     def filter_status(self, queryset: ArticleWorkflowQuerySet, name: str, value: str) -> QuerySet:
         """
@@ -634,12 +653,7 @@ class AutomaticAssignmentAuditFilter(django_filters.FilterSet):
         empty_label=_("All editors"),
         queryset=Account.objects.none(),
     )
-    algorithm = django_filters.ChoiceFilter(
-        label=_("Algorithm"),
-        empty_label=_("All algorithms"),
-        choices=AutomaticAssignmentAudit.Algorithms.choices,
-    )
-    matched_by_keyword = django_filters.BooleanFilter(label=_("Matched by keyword"))
+    preprint_id = django_filters.CharFilter(field_name="article", method="filter_preprint_id", label=_("Preprint ID"))
     from_date = django_filters.DateFilter(
         field_name="created_at",
         lookup_expr="date__gte",
@@ -655,10 +669,14 @@ class AutomaticAssignmentAuditFilter(django_filters.FilterSet):
 
     class Meta:
         model = AutomaticAssignmentAudit
-        fields = ["editor", "algorithm", "matched_by_keyword"]
+        fields = ["editor"]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.filters["editor"].queryset = Account.objects.filter(
             pk__in=self.queryset.values_list("editor", flat=True)
         ).order_by("last_name", "first_name")
+
+    def filter_preprint_id(self, queryset: QuerySet, name: str, value: str) -> QuerySet:
+        """Filter by preprint ID (``<journal code>_<article id>``), article id or identifier."""
+        return filter_by_article_identifiers(queryset, self.request.journal, name, value.strip())
