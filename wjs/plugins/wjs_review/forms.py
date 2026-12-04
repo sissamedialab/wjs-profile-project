@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 from typing import Any, Dict, Iterable, Optional
 
@@ -41,6 +42,7 @@ from wjs.jcom_profile.utils import get_eo_user, render_template_from_setting
 
 from . import ac_service, communication_utils, conditions
 from .communication_utils import MESSAGE_TYPE_ICONS
+from .events.assignment import ReplayCandidate, record_manual_selection_audit
 from .logic import (
     AssignToEditor,
     AssignToReviewer,
@@ -1455,6 +1457,16 @@ class DeselectReviewerForm(forms.Form):
 
 
 class SupervisorAssignEditorForm(forms.ModelForm):
+    """
+    Let EO, director or editor of an article pick the new editor and write the messages to the old and new one.
+
+    When the form is given a ``snapshot`` (the candidates the algorithm calculated when the page was opened, see
+    :py:mod:`..selection_snapshot`), ``selected_editor`` is restricted to the editors of the snapshot but the current
+    editor (listed, not selectable), and saving
+    stores the snapshot as a manual audit round in the same transaction as the assignment. Without a snapshot the
+    form behaves as before and records nothing.
+    """
+
     selected_editor = forms.ModelChoiceField(queryset=Account.objects.none(), required=True, initial=None)
     state = forms.CharField(widget=forms.HiddenInput(), required=False)
     note_for_past_editor_subject = forms.CharField(required=False, disabled=True, label=_("Subject"))
@@ -1475,12 +1487,22 @@ class SupervisorAssignEditorForm(forms.ModelForm):
         fields = ["state"]
 
     def __init__(self, *args, **kwargs):
+        """
+        Build the form.
+
+        :param selectable_editors: The editors the choice can be made from.
+        :type selectable_editors: QuerySet[Account]
+        :param snapshot: The algorithm calculation shown to the user (see :py:mod:`selection_snapshot`); when given,
+            the choice is restricted to its editors but the current one, and saving records it as a manual audit
+            round.
+        :type snapshot: list[ReplayCandidate] | None
+        """
         self.user = kwargs.pop("user")
         self.request = kwargs.pop("request")
         self.editors = kwargs.pop("selectable_editors")
         self.selected_editor = kwargs.pop("selected_editor", None)
+        self.snapshot: list[ReplayCandidate] | None = kwargs.pop("snapshot", None)
         super().__init__(*args, **kwargs)
-        self.fields["selected_editor"].queryset = self.editors
 
         try:
             assignment = WjsEditorAssignment.objects.get_current(self.instance)
@@ -1490,6 +1512,12 @@ class SupervisorAssignEditorForm(forms.ModelForm):
             self.fields["note_for_past_editor_subject"].required = False
         else:
             self.current_editor_assignment = assignment
+        if self.snapshot is not None:
+            self.editors = self.editors.filter(pk__in=[candidate.editor.pk for candidate in self.snapshot])
+            if self.current_editor_assignment:
+                # The current editor is listed for reference, it cannot be chosen again
+                self.editors = self.editors.exclude(pk=self.current_editor_assignment.editor_id)
+        self.fields["selected_editor"].queryset = self.editors
         if not self.data.get("note_for_new_editor", None):
             self.fields["note_for_new_editor"].initial = render_template_from_setting(
                 setting_group_name="wjs_review",
@@ -1507,16 +1535,18 @@ class SupervisorAssignEditorForm(forms.ModelForm):
                 context={},
                 template_is_setting=True,
             )
-        # initialize the note for the old editor with a default message
+        # initialize the note for the old editor with a default message, unless one is given as initial (e.g. the
+        # text typed before the editor list was refreshed)
         if not self.data.get("note_for_past_editor", None):
-            self.initial["note_for_past_editor"] = render_template_from_setting(
-                setting_group_name="email",
-                setting_name="unassign_editor",
-                journal=self.instance.article.journal,
-                request=self.request,
-                context=self.get_old_editor_message_context(),
-                template_is_setting=True,
-            )
+            if not self.initial.get("note_for_past_editor"):
+                self.initial["note_for_past_editor"] = render_template_from_setting(
+                    setting_group_name="email",
+                    setting_name="unassign_editor",
+                    journal=self.instance.article.journal,
+                    request=self.request,
+                    context=self.get_old_editor_message_context(),
+                    template_is_setting=True,
+                )
             # subject is fixed; we always render it from the setting;
             # (this also avoids pesky users tampering with it)
             self.initial["note_for_past_editor_subject"] = render_template_from_setting(
@@ -1575,9 +1605,25 @@ class SupervisorAssignEditorForm(forms.ModelForm):
             )
 
     def save(self, commit: bool = True):
+        """
+        Assign the selected editor.
+
+        With a snapshot, the assignment and the manual audit round are stored in one transaction.
+        """
+        atomic = transaction.atomic() if self.snapshot is not None else contextlib.nullcontext()
         try:
-            service = self.get_logic_instance()
-            service.run()
+            with atomic:
+                service = self.get_logic_instance()
+                service.run()
+                if self.snapshot is not None:
+                    record_manual_selection_audit(
+                        article=self.instance.article,
+                        editor=self.cleaned_data["selected_editor"],
+                        candidates=self.snapshot,
+                        current_editor=(
+                            self.current_editor_assignment.editor if self.current_editor_assignment else None
+                        ),
+                    )
         except ValidationError as e:
             self.add_error(None, e)
             raise

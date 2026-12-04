@@ -27,6 +27,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Coalesce, Least, NullIf
 from django.utils import timezone
 from django.utils.module_loading import import_string
+from django.utils.translation import gettext_noop
 from journal.models import Journal
 from plugins.wjs_submission.correction.links import correction_parent
 from plugins.wjs_submission.workflow import is_correction
@@ -134,8 +135,8 @@ def annotate_keyword_ranking(
     Annotate StaffWorkloadParameters with how well they match the article's keywords. Never excludes.
 
     Delegates the actual keyword-matching computation to
-    :py:meth:`Account.objects.get_editors_with_keywords` (the same annotation used for manual
-    editor selection in the "Select new editor" page), skipping its per-editor matching-keywords
+    :py:meth:`Account.objects.get_editors_with_keywords` (the "Select new editor" page shows these
+    same figures through :py:func:`explain_default_assignment_candidates`), skipping its per-editor matching-keywords
     list (not needed here), so only one shared implementation of "how do we count/weight matching
     keywords" exists. Editors with no matching keyword are kept, annotated with
     ``matching_keywords_count=0``/``max_matching_keyword_weight=None``/``keyword_score=None`` — ranking
@@ -358,6 +359,17 @@ REASON_LOWER_SCORE = "lower keyword score"
 REASON_FEWER_SHARED = "same score, fewer shared keywords"
 REASON_LESS_30D = "same score and shared keywords, less 30-day availability"
 REASON_FULL_TIE = "full tie, lost on id"
+# Manual selection rounds only: the algorithm's rank 1 when the supervisor chose another editor.
+REASON_NOT_SELECTED = "highest ranked, not selected"
+# Markers of the editor in charge and of the previous editors in the select-editor list, in plain strings so that they
+# can also be stored (``REASON_PAST_EDITOR``); ``gettext_noop`` only marks them for translation, the template
+# translates them when rendering.
+EDITOR_LABEL_CURRENT = gettext_noop("current editor")
+EDITOR_LABEL_PAST = gettext_noop("past editor")
+# Manual selection rounds only: the editor in charge when the list was calculated (not selectable). A round is stored
+# only when a selection is confirmed, and that replaces this editor, so they are a past editor of the article whatever
+# the choice.
+REASON_PAST_EDITOR = EDITOR_LABEL_PAST
 
 
 @dataclasses.dataclass(frozen=True)
@@ -371,7 +383,12 @@ class SharedKeyword:
 
 @dataclasses.dataclass
 class ReplayCandidate:
-    """How one editor sharing a keyword with the article fared in the default algorithm."""
+    """
+    How one editor fared in the default algorithm.
+
+    By default only editors sharing a keyword with the article are explained; with ``include_all_section_editors``
+    (the "Select new editor" page) every section editor of the journal is.
+    """
 
     editor: Account
     reason: str
@@ -383,6 +400,16 @@ class ReplayCandidate:
     workload_30d: int | None
     workload_cap: int | None
     selected: bool = False
+
+    @property
+    def shared_keywords_display(self) -> str:
+        """Format the shared keywords as "<word> (article <w_A>, editor <w_E>)", "; "-separated."""
+        return "; ".join(
+            f"{keyword.word} (article "
+            f"{'—' if keyword.article_weight is None else keyword.article_weight}, "
+            f"editor {keyword.editor_weight})"
+            for keyword in self.shared_keywords
+        )
 
 
 def get_shared_keywords(
@@ -425,9 +452,16 @@ def _loser_reason(candidate: StaffWorkloadParameters, winner: StaffWorkloadParam
     return REASON_FULL_TIE
 
 
-def explain_default_assignment_candidates(article: Article) -> list[ReplayCandidate]:
+def explain_default_assignment_candidates(
+    article: Article, *, include_all_section_editors: bool = False
+) -> list[ReplayCandidate]:
     """
     Explain the outcome of the default (non-special-issue) algorithm for each editor sharing a keyword.
+
+    With ``include_all_section_editors`` every section editor of the journal is explained, not only the ones
+    sharing a keyword with the article, except the article's authors. Editors without a shared keyword are
+    ranked by the algorithm like the others (zero shared keywords, no keyword score). Section editors with no
+    StaffWorkloadParameters row are listed unranked, as not available, with no figures.
 
     Reuses the algorithm's own building blocks (section-editor pool, availability, author exclusion,
     annotations and ranking) instead of restating its rules: the rank is the position in
@@ -446,7 +480,11 @@ def explain_default_assignment_candidates(article: Article) -> list[ReplayCandid
 
     pool = annotate_default_candidates(
         article, StaffWorkloadParameters.objects.filter(journal=journal, user__in=editor_ids)
-    ).filter(matching_keywords_count__gt=0)
+    )
+    if include_all_section_editors:
+        pool = pool.exclude(user__in=author_ids)
+    else:
+        pool = pool.filter(matching_keywords_count__gt=0)
     pool = list(pool.select_related("user"))
     shared_keywords = get_shared_keywords(article, StaffWorkloadParameters.objects.filter(pk__in=[p.pk for p in pool]))
 
@@ -475,6 +513,23 @@ def explain_default_assignment_candidates(article: Article) -> list[ReplayCandid
                 workload_30d=parameters.available_workload_30d,
                 workload_cap=parameters.effective_workload_cap,
             )
+        )
+    if include_all_section_editors:
+        # Section editors with no StaffWorkloadParameters row cannot be assigned automatically, but stay listed.
+        unconfigured_ids = set(editor_ids) - author_ids - {parameters.user_id for parameters in pool}
+        candidates.extend(
+            ReplayCandidate(
+                editor=editor,
+                reason=REASON_NOT_AVAILABLE,
+                rank=None,
+                keyword_score=None,
+                matching_keywords_count=0,
+                shared_keywords=[],
+                monthly_workload=None,
+                workload_30d=None,
+                workload_cap=None,
+            )
+            for editor in Account.objects.filter(pk__in=unconfigured_ids)
         )
     candidates.sort(
         key=lambda c: (
@@ -542,6 +597,74 @@ def record_automatic_assignment_audit(
         for position, candidate in enumerate(candidates or [], start=1)
     )
     return audit
+
+
+def record_manual_selection_audit(
+    *,
+    article: Article,
+    editor: Account,
+    candidates: list[ReplayCandidate],
+    current_editor: Account | None = None,
+) -> "AutomaticAssignmentAudit":
+    """
+    Record the default algorithm's calculation shown to the supervisor who manually picked ``editor``.
+
+    The summary fields are derived from the chosen candidate; ``max_matching_keyword_weight`` is not part of the
+    snapshot and stays empty.
+
+    The stored outcome tells the supervisor's choice apart from the algorithm's: the chosen editor reads
+    ``REASON_SELECTED`` whatever its rank, the editor being replaced (``current_editor``) reads
+    ``REASON_PAST_EDITOR``, the algorithm's own pick (rank 1), when neither of them, reads ``REASON_NOT_SELECTED``;
+    every other reason is stored as computed. The given candidates are not modified.
+
+    .. note::
+       The stored reasons are a **snapshot of the selection moment** and are never updated afterwards.
+
+       The audit is recorded only when a selection is confirmed (opening the select-editor page or a rejected
+       choice stores nothing). The editor in charge when the list was calculated cannot be chosen again (its radio
+       is disabled and a tampered POST is rejected), so any confirmed selection replaces them. That is why they
+       are stored as ``REASON_PAST_EDITOR`` and not as "current editor": read after the selection, the chosen
+       editor is the current one, and the replaced editor is a past editor of the article.
+
+       Consecutive rounds therefore tell the story of the article: if X is selected in round 2 (X reads
+       ``REASON_SELECTED``) and Y in round 3, round 3 stores X as ``REASON_PAST_EDITOR`` and Y as
+       ``REASON_SELECTED``; round 2 is left untouched.
+
+    :param candidates: The calculation snapshot, in algorithm order (ranked editors first); ``editor`` must be
+        one of them.
+    :type candidates: list[ReplayCandidate]
+    :param current_editor: The article's editor when the list was calculated, if any.
+    :type current_editor: Account | None
+    :return: The created AutomaticAssignmentAudit row (algorithm ``manual``).
+    :rtype: AutomaticAssignmentAudit
+    :raises ValueError: When ``editor`` is not among ``candidates``.
+    """
+    from ..models import AutomaticAssignmentAudit
+
+    chosen = next((candidate for candidate in candidates if candidate.editor == editor), None)
+    if chosen is None:
+        raise ValueError("editor not among candidates")
+    outcomes = []
+    for candidate in candidates:
+        if candidate.editor == editor:
+            candidate = dataclasses.replace(candidate, reason=REASON_SELECTED)
+        elif current_editor is not None and candidate.editor == current_editor:
+            candidate = dataclasses.replace(candidate, reason=REASON_PAST_EDITOR)
+        elif candidate.reason == REASON_SELECTED:
+            candidate = dataclasses.replace(candidate, reason=REASON_NOT_SELECTED)
+        outcomes.append(candidate)
+    return record_automatic_assignment_audit(
+        article=article,
+        editor=editor,
+        algorithm=AutomaticAssignmentAudit.Algorithms.MANUAL,
+        matched_by_keyword=chosen.matching_keywords_count > 0,
+        matching_keywords_count=chosen.matching_keywords_count,
+        workload_available=chosen.monthly_workload,
+        workload_cap=chosen.workload_cap,
+        workload_available_30d=chosen.workload_30d,
+        keyword_score=chosen.keyword_score,
+        candidates=outcomes,
+    )
 
 
 def default_assign_editors_to_articles(article: Article, **kwargs) -> Optional["WjsEditorAssignment"]:

@@ -1,40 +1,61 @@
 {% load django_bootstrap5 i18n static wjs_review wjs_tags %}
 
 {% translate "Select" as select_label %}
-{% translate "Search" as search_label %}
-{% translate "Reset" as reset_label %}
 {% url "wjs_assign_editor" workflow.pk as search_editor %}
-{% for user in users %}
-  <tr>
-    <td>
-      {{ user.get_full_name }} {% if user.article_editor %}[ {% translate "past editor" %} ]{% endif %}
-      {% if user|user_vacancy_dates:journal %} - <span class="text-muted">{% translate "Unavailable" %} {{ user|user_vacancy_dates:journal }}</span>{% endif %}
-      {% if user|is_permanently_disabled_as_editor:journal %} - <span class="text-danger">{% translate "Permanently disabled" %}</span>{% endif %}
-    </td>
-    {% if workflow.article.journal|show_editor_keywords %}
-      <td>{{ user.matching_keywords|join:", " }}</td>
-      <td>{{ user.num_shared_kwds }}</td>
-      <td>{% if user.keyword_score is not None %}{% widthratio user.keyword_score 1 100 %}%{% else %}—{% endif %}</td>
-    {% endif %}
-    <td>{{ user.available_workload_month }}</td>
-    <td>
-      {{ user.managed_issue.issue_title }}
-    </td>
-    <td>
-      {% get_final_reviews_in_timeframe user %}
-    </td>
-    <td>
-      {% get_pending_reviews_in_timeframe user %}
-    </td>
-    <td>
-      <input class="form-check-input" type="radio" name="selected_editor" id="selected-editor-{{ user.pk }}" autocomplete="off"
-             {% if form.cleaned_data.selected_editor == user.pk %}checked{% endif %}
-             value="{{ user.pk }}"
-             hx-get="{% url 'wjs_assign_editor' workflow.pk %}"
-             hx-target="#new-editor-form"
-             hx-swap="innerHTML"
-             hx-on::after-request="document.getElementById('new-editor-form').style.display = 'block';">
-      <label class="form-check-label visually-hidden" for="selected-editor-{{ user.pk }}">{{ select_label }} {{ user.get_full_name }}</label>
-    </td>
-  </tr>
+{% for candidate in candidates %}
+  {% with user=candidate.editor %}
+    <tr>
+      <td>{{ candidate.rank|default_if_none:"—" }}</td>
+      <th scope="row" class="fw-normal">
+        {{ user.get_full_name }}
+        {% if current_editor and user.pk == current_editor.pk %}
+          [ {% translate current_editor_label %} ]
+        {% elif user.pk in past_editor_ids %}
+          [ {% translate past_editor_label %} ]
+        {% endif %}
+        {% if user|user_vacancy_dates:journal %}
+          - <span class="text-muted">{% translate "Unavailable" %} {{ user|user_vacancy_dates:journal }}</span>
+        {% endif %}
+        {% if user|is_permanently_disabled_as_editor:journal %}
+          - <span class="text-danger">{% translate "Permanently disabled" %}</span>
+        {% endif %}
+      </th>
+      <td>
+        {{ candidate.matching_keywords_count }}
+        {% if candidate.shared_keywords %}
+          <br>
+          <small>{{ candidate.shared_keywords_display }}</small>
+        {% endif %}
+      </td>
+      <td>
+        {% if candidate.keyword_score is not None %}{% widthratio candidate.keyword_score 1 100 %}%{% else %}—{% endif %}
+      </td>
+      <td>{{ candidate.workload_cap|default_if_none:"—" }}</td>
+      <td>{{ candidate.monthly_workload|default_if_none:"—" }}</td>
+      <td>{{ candidate.workload_30d|default_if_none:"—" }}</td>
+      <td>
+        {% if user.pk in managing_editor_ids %}{{ workflow.article.primary_issue.issue_title }}{% endif %}
+      </td>
+      <td>{% get_final_reviews_in_timeframe user %}</td>
+      <td>{% get_pending_reviews_in_timeframe user %}</td>
+      <td>
+        <input class="form-check-input"
+               type="radio"
+               name="selected_editor"
+               id="selected-editor-{{ user.pk }}"
+               autocomplete="off"
+               value="{{ user.pk }}"
+               {% if current_editor and user.pk == current_editor.pk %}
+                 disabled
+               {% else %}
+                 {% if user.pk == preselected_editor_pk %}checked{% endif %}
+                 hx-get="{% url 'wjs_assign_editor' workflow.pk %}"
+                 hx-target="#new-editor-form"
+                 hx-swap="innerHTML"
+                 hx-on::after-request="document.getElementById('new-editor-form').style.display = 'block';"
+               {% endif %}>
+        <label class="form-check-label visually-hidden" for="selected-editor-{{ user.pk }}">{{ select_label }} {{ user.get_full_name }}</label>
+      </td>
+    </tr>
+  {% endwith %}
 {% endfor %}

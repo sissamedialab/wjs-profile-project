@@ -575,9 +575,6 @@ WJS_JOURNALS_REQUIRING_PUBLISHER_CONFIRMATION = ["JCAP"]
 # Kept linked to WJS_ARTICLE_PUBLISHED_SOCIAL_NOTIFICATION_EMAILS (refs wjs/specs#3016).
 WJS_JOURNALS_WITH_SOCIAL_MEDIA_FILES = list(WJS_ARTICLE_PUBLISHED_SOCIAL_NOTIFICATION_EMAILS.keys())
 
-# The list of journals for which we should show editor keywords when selecting a new editor
-WJS_SHOW_EDITOR_KEYWORDS = []
-
 # Associating each journal with Its custom Review Form
 WJS_REVIEW_CUSTOM_REPORT_FORMS = {
     None: "plugins.wjs_review.forms.JCOMReportForm",
