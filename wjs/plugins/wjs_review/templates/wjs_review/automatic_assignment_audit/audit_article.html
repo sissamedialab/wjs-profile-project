@@ -42,16 +42,16 @@
             <dd class="col-sm-9">
               {% if audit.keyword_score is not None %}{% widthratio audit.keyword_score 1 100 %}%{% else %}—{% endif %}
             </dd>
-            <dt class="col-sm-3">{% translate "Available workload" %}</dt>
-            <dd class="col-sm-9">{{ audit.workload_available|default_if_none:"—" }}</dd>
             <dt class="col-sm-3">{% translate "Workload cap" %}</dt>
             <dd class="col-sm-9">{{ audit.workload_cap|default_if_none:"—" }}</dd>
+            <dt class="col-sm-3">{% translate "Available workload" %}</dt>
+            <dd class="col-sm-9">{{ audit.workload_available|default_if_none:"—" }}</dd>
             <dt class="col-sm-3">{% translate "Available (30-day)" %}</dt>
             <dd class="col-sm-9">{{ audit.workload_available_30d|default_if_none:"—" }}</dd>
           </dl>
           {% with candidates=audit.candidates.all %}
             {% if candidates %}
-              <h4 class="fs-6" id="audit-{{ audit.pk }}-candidates">{% if audit.algorithm == "manual" %}{% translate "Journal editors ranked by the assignment algorithm" %}{% else %}{% translate "Editors sharing at least 1 keyword with the manuscript" %}{% endif %}</h4>
+              <h4 class="fs-6" id="audit-{{ audit.pk }}-candidates">{% if audit.is_manual %}{% translate "Journal editors ranked by the assignment algorithm" %}{% else %}{% translate "Editors sharing at least 1 keyword with the manuscript" %}{% endif %}</h4>
               <div class="table-responsive"
                    role="region"
                    aria-labelledby="audit-{{ audit.pk }}-candidates"

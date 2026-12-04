@@ -2903,6 +2903,11 @@ class AutomaticAssignmentAudit(models.Model):
     def __str__(self) -> str:
         return f"{self.article_id} → {self.editor_id} ({self.get_algorithm_display()})"
 
+    @property
+    def is_manual(self) -> bool:
+        """Return True when the editor was picked by hand rather than by the automatic algorithm."""
+        return self.algorithm == self.Algorithms.MANUAL
+
 
 class AutomaticAssignmentCandidate(models.Model):
     """

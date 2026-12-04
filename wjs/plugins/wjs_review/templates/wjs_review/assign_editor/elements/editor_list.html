@@ -8,17 +8,18 @@
       <td>{{ candidate.rank|default_if_none:"—" }}</td>
       <th scope="row" class="fw-normal">
         {{ user.get_full_name }}
-        {% if current_editor and user.pk == current_editor.pk %}
-          [ {% translate current_editor_label %} ]
-        {% elif user.pk in past_editor_ids %}
-          [ {% translate past_editor_label %} ]
-        {% endif %}
-        {% if user|user_vacancy_dates:journal %}
-          - <span class="text-muted">{% translate "Unavailable" %} {{ user|user_vacancy_dates:journal }}</span>
-        {% endif %}
-        {% if user|is_permanently_disabled_as_editor:journal %}
-          - <span class="text-danger">{% translate "Permanently disabled" %}</span>
-        {% endif %}
+        <div class="mt-1">
+          {% if current_editor and user.pk == current_editor.pk %}
+            <div class="text-muted">{% translate current_editor_label %}</div>
+          {% elif user.pk in past_editor_ids %}
+            <div class="text-muted">{% translate past_editor_label %}</div>
+          {% endif %}
+          {% if user|is_permanently_disabled_as_editor:journal %}
+            <div class="text-danger">{% translate "Permanently disabled" %}</div>
+          {% elif user|user_vacancy_dates:journal %}
+            <div class="text-muted">{% translate "Unavailable" %} {{ user|user_vacancy_dates:journal }}</div>
+          {% endif %}
+        </div>
       </th>
       <td>
         {{ candidate.matching_keywords_count }}
@@ -45,15 +46,15 @@
                id="selected-editor-{{ user.pk }}"
                autocomplete="off"
                value="{{ user.pk }}"
-               {% if current_editor and user.pk == current_editor.pk %}
-                 disabled
-               {% else %}
-                 {% if user.pk == preselected_editor_pk %}checked{% endif %}
-                 hx-get="{% url 'wjs_assign_editor' workflow.pk %}"
-                 hx-target="#new-editor-form"
-                 hx-swap="innerHTML"
-                 hx-on::after-request="document.getElementById('new-editor-form').style.display = 'block';"
-               {% endif %}>
+          {% if current_editor and user.pk == current_editor.pk %}
+               disabled
+          {% else %}
+               {% if user.pk == preselected_editor_pk %}checked{% endif %}
+               hx-get="{% url 'wjs_assign_editor' workflow.pk %}"
+               hx-target="#new-editor-form"
+               hx-swap="innerHTML"
+               hx-on::after-request="document.getElementById('new-editor-form').style.display = 'block';"
+          {% endif %}>
         <label class="form-check-label visually-hidden" for="selected-editor-{{ user.pk }}">{{ select_label }} {{ user.get_full_name }}</label>
       </td>
     </tr>

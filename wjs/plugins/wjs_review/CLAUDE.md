@@ -501,10 +501,16 @@ asked, and so you don't copy them into new code either:
   `explain_default_assignment_candidates` *before* the assignment changes any workload. It is the same explanation
   the replay's candidates CSV uses (the helpers live in `events/assignment.py`, which the replay imports).
   Audits written before the snapshot existed, and special-issue/JCOM audits, have no candidates.
-- EO/directors browse it at `wjs-automatic-assignment-audit` (`AutomaticAssignmentAuditList`); the article title
-  there opens `wjs-automatic-assignment-audit-article` (`AutomaticAssignmentAuditArticle`: every audit of the article,
-  newest first, with its candidates), while the article status page has its own "Article page" button. Neither is in
-  `related_views`: the navigation link is added manually.
+- EO/directors browse it at `wjs-automatic-assignment-audit` (`AutomaticAssignmentAuditList`). Its columns follow the
+  Editor Selection table: Date, Manuscript (the preprint ID `<journal code>_<article id>` only, linking to
+  `wjs-automatic-assignment-audit-article`, `AutomaticAssignmentAuditArticle`: every audit of the article, newest first,
+  with its candidates, keeping the list's GET filters), Rank (`selected_rank`, a `Subquery` over the selected
+  candidate, a dash when the round has no selected or no ranked candidate), Editor, Selection (`is_manual`: Manual or
+  Automatic), then the keyword and workload figures. The filters are editor, preprint ID (`preprint_id`, through
+  `filters.filter_by_article_identifiers`, shared with the workflow lists' identifier search: identifier substring or
+  exact article id, after stripping the journal code), from and to date; there are no algorithm or matched-by-keyword
+  filters. The article status page has its own "Article page" button. Neither page is in `related_views`: the
+  navigation link is added manually.
   Both pages include `automatic_assignment_audit/elements/scores_help.html`: a button opening the base modal
   (`wjs_review/base/elements/modal.html`) that explains every score shown in the list columns and the candidates
   table (body in `elements/scores_help_body.html`, following the Editor Selection logic spec).

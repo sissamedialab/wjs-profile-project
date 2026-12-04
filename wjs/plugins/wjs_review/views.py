@@ -159,6 +159,7 @@ from .models import (
     ArticleWorkflow,
     AttentionCondition,
     AutomaticAssignmentAudit,
+    AutomaticAssignmentCandidate,
     EditorDecision,
     EditorRevisionRequest,
     LatexPreamble,
@@ -2320,7 +2321,14 @@ class AutomaticAssignmentAuditList(BaseRelatedViewsMixin, FilterView):
         """
         audits = (
             AutomaticAssignmentAudit.objects.for_journal(self.request.journal)
-            .select_related("article__articleworkflow", "editor")
+            .select_related("article__articleworkflow", "article__journal", "editor")
+            .annotate(
+                selected_rank=Subquery(
+                    AutomaticAssignmentCandidate.objects.filter(audit=OuterRef("pk"), selected=True)
+                    .order_by("position")
+                    .values("rank")[:1]
+                )
+            )
             .order_by("-created_at", "-pk")
         )
         user = self.request.user

@@ -14,11 +14,10 @@
           role="search"
           aria-label="{{ filter_form_label }}">
       {% bootstrap_field filter.form.editor wrapper_class="col-md-3" %}
-      {% bootstrap_field filter.form.algorithm wrapper_class="col-md-2" %}
-      {% bootstrap_field filter.form.matched_by_keyword wrapper_class="col-md-2" %}
+      {% bootstrap_field filter.form.preprint_id wrapper_class="col-md-3" %}
       {% bootstrap_field filter.form.from_date wrapper_class="col-md-2" %}
       {% bootstrap_field filter.form.to_date wrapper_class="col-md-2" %}
-      <div class="col-md-1">
+      <div class="col-md-2">
         {% bootstrap_button button_type="submit" content=filter_label %}
       </div>
     </form>
@@ -34,13 +33,14 @@
         <thead>
           <tr>
             <th scope="col">{% translate "Date" %}</th>
-            <th scope="col">{% translate "Article" %}</th>
+            <th scope="col">{% translate "Manuscript" %}</th>
             <th scope="col"><span class="visually-hidden">{% translate "Article page" %}</span></th>
+            <th scope="col">{% translate "Rank" %}</th>
             <th scope="col">{% translate "Editor" %}</th>
-            {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("KW match") full=_("Matched by keyword") %}
-            {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("# KW") full=_("Matching keywords") %}
+            <th scope="col">{% translate "Selection" %}</th>
+            {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("Matching Kwds") full=_("Matching keywords") %}
             {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("Max wt.") full=_("Max keyword weight") %}
-            {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("KW score") full=_("Keyword score") %}
+            {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("Kwd score") full=_("Keyword score") %}
             {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("Cap") full=_("Workload cap") %}
             {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("Avail.") full=_("Available workload") %}
             {% include "wjs_review/automatic_assignment_audit/elements/abbr_header.html" with abbr=_("Avail. 30d") full=_("Available (30-day)") %}
@@ -51,13 +51,20 @@
             <tr>
               <td>{{ audit.created_at|date:"Y-m-d H:i" }}</td>
               <td>
-                <a href="{% url "wjs-automatic-assignment-audit-article" article_pk=audit.article.pk %}?{{ request.GET.urlencode }}">{{ audit.article.pk }} - {{ audit.article.title|truncatechars:60 }}</a>
+                <a href="{% url "wjs-automatic-assignment-audit-article" article_pk=audit.article.pk %}?{{ request.GET.urlencode }}">{{ audit.article.articleworkflow.preprint_id }}</a>
               </td>
               <td>
                 {% blocktranslate asvar article_page_label with article_pk=audit.article.pk %}Article page for article {{ article_pk }}{% endblocktranslate %}
               </td>
+              <td>{{ audit.selected_rank|default_if_none:"—" }}</td>
               <td>{{ audit.editor.full_name|default:"—" }}</td>
-              <td>{{ audit.matched_by_keyword|yesno }}</td>
+              <td>
+                {% if audit.is_manual %}
+                  {% translate "Manual" %}
+                {% else %}
+                  {% translate "Automatic" %}
+                {% endif %}
+              </td>
               <td>{{ audit.matching_keywords_count|default_if_none:"—" }}</td>
               <td>{{ audit.max_matching_keyword_weight|default_if_none:"—" }}</td>
               <td>{% if audit.keyword_score is not None %}{% widthratio audit.keyword_score 1 100 %}%{% else %}—{% endif %}</td>
@@ -67,7 +74,7 @@
             </tr>
           {% empty %}
             <tr>
-              <td colspan="11">{% translate "No automatic assignments recorded." %}</td>
+              <td colspan="12">{% translate "No automatic assignments recorded." %}</td>
             </tr>
           {% endfor %}
         </tbody>
