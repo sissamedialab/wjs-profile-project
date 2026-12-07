@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.19] - 2026-12-07
+
+- [specs#3535 Upgrade filelock to 4.3.0](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3535) —  Upgrade filelock (!1682)
+
 ## [2.1.18] - 2026-12-03
 
 - [specs#3512: Let import command have a different behavior when importing to a live system vs a dormant one](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3512) — feat(import): block re-import of an already-existing preprintid unless forced (!1676)
