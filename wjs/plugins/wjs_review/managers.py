@@ -345,6 +345,25 @@ class WorkflowReviewAssignmentQuerySet(models.QuerySet):
         """
         return self.active().filter(is_complete=True)
 
+    def shareable_files(self, article: Article, review_round: ReviewRound) -> "WorkflowReviewAssignmentQuerySet":
+        """
+        Return the review assignments of the round whose attachment the editor can share with the author.
+
+        They are the completed, not withdrawn reviews with an attachment, as offered by the editor decision form.
+
+        :param article: the article to get the review assignments for
+        :type article: Article
+        :param review_round: the review round to get the review assignments for
+        :type review_round: ReviewRound
+        :return: the review assignments with a shareable attachment
+        :rtype: WorkflowReviewAssignmentQuerySet
+        """
+        return (
+            self.by_current_round(article=article, review_round=review_round)
+            .completed()
+            .exclude(review_file__isnull=True)
+        )
+
 
 class AttentionConditionQuerySet(models.QuerySet):
     def active(self) -> "AttentionConditionQuerySet":

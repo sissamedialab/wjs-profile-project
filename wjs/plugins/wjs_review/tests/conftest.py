@@ -763,6 +763,27 @@ def cleanup_test_files_from_folder_files(settings):
 
 
 @pytest.fixture
+def cleanup_own_article_files(settings):
+    """
+    Remove the article files the test wrote, current and replaced versions.
+
+    Unlike :py:func:`cleanup_test_files_from_folder_files`, it removes only the files recorded in the test's own
+    database, so tests running in parallel do not delete each other's files.
+    """
+    yield
+    paths = set()
+    for file in core_models.File.objects.exclude(article_id=None):
+        paths.add(file.self_article_path())
+        paths.update(
+            os.path.join(os.path.dirname(file.self_article_path()), old.uuid_filename)  # noqa: PTH118, PTH120
+            for old in file.history.all()
+        )
+    for path in paths:
+        if os.path.exists(path):  # noqa: PTH110
+            os.unlink(path)  # noqa: PTH108
+
+
+@pytest.fixture
 def create_set_of_articles_with_assignments(
     fake_request: HttpRequest,
     eo_user: Account,

@@ -2196,6 +2196,25 @@ class WorkflowReviewAssignment(ReviewAssignment):
                 if action.is_available(self, user, tag)
             ]
 
+    def is_file_shared_with_author(self) -> bool:
+        """
+        Tell if the article's author can see this review's attachment.
+
+        It is the same check the article page makes before showing the attachment to the author
+        (``details/elements/review_file_download.html``): the ``shared_report`` flag and the author's secondary
+        permission on the review.
+        """
+        from .logic__visibility import PermissionChecker
+
+        return self.shared_report and PermissionChecker()(
+            self.article.articleworkflow,
+            self.article.correspondence_author,
+            self,
+            permission_type=PermissionAssignment.BinaryPermissionType.ALL,
+            review_round=self.review_round.round_number,
+            secondary_permission=True,
+        )
+
     def unsent_reminders(self) -> QuerySet["Reminder"]:
         return Reminder.objects.filter(
             object_id=self.pk,
