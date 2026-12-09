@@ -48,6 +48,18 @@ workflow log message, no notifications, no change to assignments, reminders or a
 `latest_state_change` is not updated. The form says so; it's meant only to unstick a paper. Add and delete are
 disabled. Search and filters are shared with the Articles page via wjs-themes' `ArticleSearchFilterMixin`.
 
+**Report files in the advanced admin (wjs/specs#3433).** The reviewer report page
+(`advanced_admin/admin.py::WorkflowReviewAssignmentAdmin`) and the editor report page (`EditorDecisionAdmin`)
+show each attached file in a single row, with the name the site shows (`render_file_row`: site name, Open, Edit file
+on the wjs-themes `core.File` page, and the filename when it differs); without a file, the row is the usual select
+(`get_fields`). The LaTeX PDF's label is not used on the site. The reviewer page edits the
+attachment title (`report_form_answers["author_file_title"]`). The editor page (`forms.EditorDecisionForm`) has
+one "Shown to author" toggle, with Open and Edit file links, per completed review with a file in the decision's round
+(`WorkflowReviewAssignmentQuerySet.shareable_files`); its initial value is
+`WorkflowReviewAssignment.is_file_shared_with_author()` (`shared_report` and the author's secondary permission).
+Changed toggles run `logic.SetReviewFileSharedWithAuthor`, the same path `HandleDecision` uses: it is a silent
+edit (no message, no notification) and applies to the whole review round.
+
 `Decisions` (`models.py:415-436`, `TextChoices`) re-uses Janeway's `review.const.EditorialDecisions` values
 for the decisions that must interoperate with Janeway core (`minor_revisions`, `major_revisions`,
 `technical_revisions`, `open_appeal`) and adds WJS-only ones (`accept`, `reject`, `not_suitable`,
@@ -485,6 +497,9 @@ Beyond the repo-wide rules in `.claude/rules/tests.md`:
   (`create_note`/`create_user_message`/`zip_with_tex_with_query`) — `def _foo(...): ...` +
   `@pytest.fixture def foo(): return _foo`, letting tests call the fixture with custom args.
   `wjs.jcom_profile.tests.conftest` is star-imported, so fixtures are layered across two apps.
+- **File cleanup**: `cleanup_own_article_files` deletes only the files (and history files) of the test database's
+  own `File` rows, so it is safe under `-n`; the older `cleanup_test_files_from_folder_files` globs every test file
+  under `files/` and can delete another worker's files. Prefer the former for new tests that write article files.
 - **`--run-academic` custom pytest option** (registered in this plugin's `conftest.py`) gates slow/expensive
   tests (`test_academic.py`, parts of `test_attentionconditions.py`/`test_crossref.py`) behind
   `@pytest.mark.skipif("not config.getoption('--run-academic')")` — pass `--run-academic` explicitly to include

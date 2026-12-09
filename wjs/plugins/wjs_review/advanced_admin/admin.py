@@ -1,5 +1,6 @@
 from urllib.parse import urlencode
 
+from core.models import File
 from django import forms
 from django.apps import apps
 from django.contrib import admin
@@ -9,18 +10,54 @@ from django.db.models.functions import Lower
 from django.http import HttpRequest, HttpResponseRedirect
 from django.shortcuts import render
 from django.urls import path, reverse
+from django.utils.html import format_html
+from django.utils.safestring import SafeString
 from django.utils.translation import gettext_lazy as _
 from submission.models import Article, FrozenAuthor
-from wjs.advanced_admin.admin import ArticleSearchFilterMixin, advanced_admin_site
+from wjs.advanced_admin.admin import (
+    ArticleSearchFilterMixin,
+    advanced_admin_site,
+    file_open_url,
+)
 
 from ..ac_service import evaluate_blacklisted_author
-from .forms import WorkflowReviewAssignmentForm
+from .forms import (
+    SHARED_WITH_AUTHOR_PREFIX,
+    EditorDecisionForm,
+    WorkflowReviewAssignmentForm,
+)
 
 ArticleWorkflow = apps.get_model("wjs_review", "ArticleWorkflow")
 WjsSection = apps.get_model("wjs_review", "WjsSection")
 EditorRevisionRequest = apps.get_model("wjs_review", "EditorRevisionRequest")
 EditorDecision = apps.get_model("wjs_review", "EditorDecision")
 WorkflowReviewAssignment = apps.get_model("wjs_review", "WorkflowReviewAssignment")
+
+
+def render_file_row(file: File | None, shown_as: str) -> SafeString | str:
+    """
+    Render a report file with the name the site shows, links to open and edit it, and its filename when different.
+
+    :param file: The report file, if any
+    :type file: File | None
+    :param shown_as: The name the site shows for the file, with a short note when useful
+    :type shown_as: str
+    :return: The rendered row, or a dash without a file
+    :rtype: SafeString | str
+    """
+    if not file:
+        return "-"
+    row = format_html(
+        '{} <a href="{}" target="_blank" rel="noopener">{}</a> | <a href="{}">{}</a>',
+        shown_as,
+        file_open_url(file),
+        _("Open"),
+        reverse("admin:core_file_change", args=[file.pk], current_app=advanced_admin_site.name),
+        _("Edit file"),
+    )
+    if shown_as == file.original_filename:
+        return row
+    return format_html("{}<br>{} {}", row, _("File:"), file.original_filename)
 
 
 class ParamsWrapper(RelatedFieldWidgetWrapper):
@@ -247,12 +284,27 @@ class WorkflowReviewAssignmentAdmin(admin.ModelAdmin):
     autocomplete_fields = ("tex_report_pdf", "review_file")
 
     def get_readonly_fields(self, request, obj=None):
-        ro = list(super().get_readonly_fields(request, obj))
-        if obj and obj.tex_report_pdf:
-            ro.append("tex_report_pdf")
-        if obj and obj.review_file:
-            ro.append("review_file")
-        return ro
+        return [*super().get_readonly_fields(request, obj), "tex_report_pdf_on_site", "review_file_on_site"]
+
+    def get_fields(self, request, obj=None):  # noqa: PLR6301
+        """Show an attached file as the site shows it, with links; without a file, show its select."""
+        return (
+            "tex_report_pdf_on_site" if obj and obj.tex_report_pdf else "tex_report_pdf",
+            "review_file_on_site" if obj and obj.review_file else "review_file",
+            "author_file_title",
+            "reviewer_report",
+        )
+
+    @admin.display(description=_("PDF generated from LaTeX"))
+    def tex_report_pdf_on_site(self, obj: WorkflowReviewAssignment) -> str:
+        """Show the LaTeX PDF as the site shows it: under a fixed text, its label is not used."""
+        return render_file_row(obj.tex_report_pdf, _('"Read the review (PDF From LaTeX)" (file label not used)'))
+
+    @admin.display(description=_("Attachment"))
+    def review_file_on_site(self, obj: WorkflowReviewAssignment) -> str:
+        """Show the attachment with the name the article page shows: its label, falling back to the filename."""
+        file = obj.review_file
+        return render_file_row(file, (file.label or file.original_filename) if file else "")
 
     def formfield_for_dbfield(self, db_field, request, **kwargs):
         """
@@ -266,11 +318,6 @@ class WorkflowReviewAssignmentAdmin(admin.ModelAdmin):
                 ff.widget = ParamsWrapper(ff.widget, {"article": article_id})
         return ff
 
-    fields = (
-        "tex_report_pdf",
-        "review_file",
-        "reviewer_report",
-    )
     list_display = [
         "report_id",
         "article_id",
@@ -353,11 +400,34 @@ class EditorDecisionAdmin(admin.ModelAdmin):
         "workflow__article__id",
         "workflow__article__title",
     )
-    readonly_fields = ("decision_editor_report_pdf",)
+    form = EditorDecisionForm
+    readonly_fields = ("decision_editor_report_pdf_on_site",)
     fields = (
         "decision_editor_report",
-        "decision_editor_report_pdf",
+        "decision_editor_report_pdf_on_site",
     )
+
+    def get_form(self, request, obj=None, change=False, **kwargs):
+        """Build the form from the report field only: the "Shown to author" fields are added per decision."""
+        kwargs["fields"] = ("decision_editor_report",)
+        return super().get_form(request, obj, change, **kwargs)
+
+    def get_fieldsets(self, request, obj=None):
+        """Add a fieldset with the round's reviewer attachments, when there are any."""
+        fieldsets = [(None, {"fields": self.fields})]
+        if obj:
+            reviews = WorkflowReviewAssignment.objects.shareable_files(obj.workflow.article, obj.review_round)
+            names = [f"{SHARED_WITH_AUTHOR_PREFIX}{review.pk}" for review in reviews]
+            if names:
+                fieldsets.append((_("Reviewer attachments"), {"fields": names}))
+        return fieldsets
+
+    @admin.display(description=_("Editor report in PDF"))
+    def decision_editor_report_pdf_on_site(self, obj: EditorDecision) -> str:
+        """Show the editor report PDF with the name the site shows: its label, falling back to the filename."""
+        file = obj.decision_editor_report_pdf
+        return render_file_row(file, (file.label or file.original_filename) if file else "")
+
     list_display = [
         "article_title",
         "pubid",
