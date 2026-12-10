@@ -430,6 +430,14 @@ implemented in `users.py`.
   `message_type`/the `NO_NOTIFICATION` setting. The central creation helper used everywhere else in the plugin
   is `communication_utils.log_operation(...)`, not constructing `Message` by hand — use it for any new
   notification/audit-trail write.
+- **Who sees which messages**: `communication_utils.get_messages_related_to_me(user, article=|journal=)` is the
+  single source of truth (timeline, journal-wide list, write view); keep `MessageAttachmentDownloadView.test_func`
+  consistent with it. EO/superusers: all messages but other users' notes, plus EO notes. Directors: all messages but
+  notes, plus their own notes; papers they authored are hidden unless they are actor/recipient. Everybody else:
+  messages they wrote or received. Everybody: generic messages (no recipients). Typesetters (role on the journal,
+  not only the assigned one — wjs/specs#3491) additionally see EO notes on every paper of the journal and can
+  download their attachments; for a director-typesetter this wins over the authored-papers exclusion (EO notes
+  only); a typesetter who is an author sees EO notes on their own paper (accepted: typesetters are staff).
 - **`Reminder`** (`models.py:2129-2374`): generic-FK target (`ReviewAssignment`/`WjsEditorAssignment`/
   `Article`), `ReminderCodes` (fine-grained, numbered per occurrence, e.g.
   `REVIEWER_SHOULD_EVALUATE_ASSIGNMENT_1/2/3`) grouped into `ReminderClasses` families for escalation.

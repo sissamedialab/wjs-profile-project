@@ -653,19 +653,6 @@ def test_director_sees_all_journal_messages_and_attachments(
     tuvok = create_jcom_user("Tuvok")
     assert Message.objects.count() == 0
 
-    def _add_attachment(message: Message, actor: Account, article: Article):
-        attachment_dj = DjangoFile(BytesIO(b"ciao"), "Msg attachment.txt")
-        attachment_file = core_files.save_file_to_article(
-            attachment_dj,
-            article,
-            actor,
-        )
-        attachment_file.label = "Attachment LABEL"
-        attachment_file.description = "Long and useless attachment file description"
-        attachment_file.save()
-        message.attachments.add(attachment_file)
-        return attachment_file
-
     msg1 = Message.objects.create(
         actor=chakotay,
         subject="",
@@ -804,6 +791,233 @@ def test_director_sees_only_his_journal_messages(
     assert get_messages_related_to_me(director, journal=journal_2).count() == 0
     assert get_messages_related_to_me(eo_user, journal=journal_1).count() == 1
     assert get_messages_related_to_me(eo_user, journal=journal_2).count() == 1
+
+
+def _add_attachment(message: Message, actor: Account, article: Article):
+    """Attach a small text file to message."""
+    attachment_dj = DjangoFile(BytesIO(b"ciao"), "Msg attachment.txt")
+    attachment_file = core_files.save_file_to_article(
+        attachment_dj,
+        article,
+        actor,
+    )
+    attachment_file.label = "Attachment LABEL"
+    attachment_file.description = "Long and useless attachment file description"
+    attachment_file.save()
+    message.attachments.add(attachment_file)
+    return attachment_file
+
+
+def _create_note(actor: Account, article: Article) -> Message:
+    """Create a "note to self" written by actor on article."""
+    note = Message.objects.create(
+        actor=actor,
+        subject="",
+        body="A note",
+        message_type=Message.MessageTypes.NOTE,
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+    )
+    note.recipients.add(actor)
+    return note
+
+
+@pytest.mark.django_db
+def test_typesetter_sees_eo_notes(
+    article: Article,
+    eo_user: JCOMProfile,
+    typesetter: JCOMProfile,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+):
+    """A role-based typesetter (not assigned to the paper) sees EO notes, but not other users' notes."""
+    eo_note = _create_note(eo_user, article)
+    other_note = _create_note(create_jcom_user("Chakotay"), article)
+
+    by_article = get_messages_related_to_me(typesetter, article)
+    assert by_article.filter(pk=eo_note.pk).exists()
+    assert not by_article.filter(pk=other_note.pk).exists()
+
+    by_journal = get_messages_related_to_me(typesetter, journal=article.journal)
+    assert by_journal.filter(pk=eo_note.pk).exists()
+    assert not by_journal.filter(pk=other_note.pk).exists()
+
+
+@pytest.mark.django_db
+def test_typesetter_sees_eo_notes_only_in_own_journal(
+    article: Article,
+    eo_user: JCOMProfile,
+    typesetter: JCOMProfile,
+    article_factory: Callable,
+):
+    """A typesetter of a journal does not see EO notes on papers of another journal."""
+    article_j2 = article_factory(owner=article.owner, correspondence_author=article.correspondence_author)
+    assert article_j2.journal != article.journal
+    eo_note_j2 = _create_note(eo_user, article_j2)
+
+    assert not get_messages_related_to_me(typesetter, journal=article_j2.journal).filter(pk=eo_note_j2.pk).exists()
+
+
+@pytest.mark.django_db
+def test_user_without_typesetter_role_does_not_see_eo_notes(
+    article: Article,
+    eo_user: JCOMProfile,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+):
+    """A user without the typesetter role does not see EO notes."""
+    neelix = create_jcom_user("Neelix")
+    eo_note = _create_note(eo_user, article)
+
+    assert not get_messages_related_to_me(neelix, article).filter(pk=eo_note.pk).exists()
+
+
+@pytest.mark.django_db
+def test_director_typesetter_sees_director_view_and_eo_notes(
+    article: Article,
+    eo_user: JCOMProfile,
+    director: JCOMProfile,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+):
+    """A director who is also a typesetter sees the union of both views."""
+    director.add_account_role(constants.TYPESETTER_ROLE, article.journal)
+    chakotay = create_jcom_user("Chakotay")
+    tuvok = create_jcom_user("Tuvok")
+    msg = Message.objects.create(
+        actor=chakotay,
+        subject="",
+        body="CIAOOONE",
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+    )
+    msg.recipients.add(tuvok)
+    eo_note = _create_note(eo_user, article)
+
+    other_note = _create_note(chakotay, article)
+
+    messages = get_messages_related_to_me(director, article)
+    assert messages.filter(pk=msg.pk).exists()
+    assert messages.filter(pk=eo_note.pk).exists()
+    assert not messages.filter(pk=other_note.pk).exists()
+
+
+@pytest.mark.django_db
+def test_director_typesetter_sees_eo_notes_on_authored_paper(
+    article: Article,
+    eo_user: JCOMProfile,
+    director: JCOMProfile,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+):
+    """For a director-typesetter, the typesetter rule wins over the director authored-papers exclusion.
+
+    Only for EO notes: the other messages on the authored paper stay hidden.
+    """
+    director.add_account_role(constants.TYPESETTER_ROLE, article.journal)
+    article.correspondence_author = director.janeway_account
+    article.save()
+    tuvok = create_jcom_user("Tuvok")
+    msg = Message.objects.create(
+        actor=tuvok,
+        subject="",
+        body="Not for the author",
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+    )
+    msg.recipients.add(tuvok)
+    eo_note = _create_note(eo_user, article)
+
+    for messages in (
+        get_messages_related_to_me(director, article),
+        get_messages_related_to_me(director, journal=article.journal),
+    ):
+        assert messages.filter(pk=eo_note.pk).exists()
+        assert not messages.filter(pk=msg.pk).exists()
+
+
+@pytest.mark.django_db
+def test_typesetter_downloads_eo_note_attachment(
+    article: Article,
+    eo_user: JCOMProfile,
+    typesetter: JCOMProfile,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+    client,
+):
+    """A role-based typesetter can download EO notes attachments, but not other messages' ones."""
+    eo_note = _create_note(eo_user, article)
+    eo_attachment = _add_attachment(eo_note, eo_user, article)
+
+    chakotay = create_jcom_user("Chakotay")
+    tuvok = create_jcom_user("Tuvok")
+    msg = Message.objects.create(
+        actor=chakotay,
+        subject="",
+        body="CIAOOONE",
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+    )
+    msg.recipients.add(tuvok)
+    msg_attachment = _add_attachment(msg, chakotay, article)
+
+    client.force_login(typesetter)
+    url = reverse(
+        "wjs_message_download_attachment",
+        kwargs={"message_id": eo_note.id, "attachment_id": eo_attachment.id},
+    )
+    assert client.get(url).status_code == 200
+
+    url = reverse(
+        "wjs_message_download_attachment",
+        kwargs={"message_id": msg.id, "attachment_id": msg_attachment.id},
+    )
+    assert client.get(url).status_code == 403
+
+
+@pytest.mark.django_db
+def test_typesetter_cannot_download_other_journal_eo_note_attachment(
+    article: Article,
+    eo_user: JCOMProfile,
+    typesetter: JCOMProfile,
+    article_factory: Callable,
+    client,
+):
+    """A typesetter of a journal cannot download EO notes attachments on papers of another journal."""
+    article_j2 = article_factory(owner=article.owner, correspondence_author=article.correspondence_author)
+    assert article_j2.journal != article.journal
+    eo_note_j2 = _create_note(eo_user, article_j2)
+    attachment = _add_attachment(eo_note_j2, eo_user, article_j2)
+
+    client.force_login(typesetter)
+    # The URL is resolved on the journal of the typesetter (article.journal)
+    url = reverse(
+        "wjs_message_download_attachment",
+        kwargs={"message_id": eo_note_j2.id, "attachment_id": attachment.id},
+    )
+    assert client.get(url).status_code == 403
+
+
+@pytest.mark.django_db
+def test_typesetter_cannot_download_generic_message_attachment(
+    article: Article,
+    typesetter: JCOMProfile,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+    client,
+):
+    """A typesetter cannot download attachments of messages without recipients: only EO notes are allowed."""
+    chakotay = create_jcom_user("Chakotay")
+    generic_msg = Message.objects.create(
+        actor=chakotay,
+        subject="",
+        body="CIAOOONE",
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+    )
+    assert not generic_msg.recipients.exists()
+    attachment = _add_attachment(generic_msg, chakotay, article)
+
+    client.force_login(typesetter)
+    url = reverse(
+        "wjs_message_download_attachment",
+        kwargs={"message_id": generic_msg.id, "attachment_id": attachment.id},
+    )
+    assert client.get(url).status_code == 403
 
 
 @pytest.mark.django_db

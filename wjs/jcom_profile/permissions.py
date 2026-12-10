@@ -229,6 +229,24 @@ def has_director_role(journal: Journal, user: Account) -> bool:
     return user.check_role(journal, constants.DIRECTOR_ROLE, staff_override=False)
 
 
+def has_typesetter_role(journal: Journal, user: Account) -> bool:
+    """
+    Check if the given user has typesetter role for the given journal.
+
+    The check is role-based: the user need not be the typesetter assigned to any paper.
+
+    :param journal: An instance of the Journal class.
+    :type journal: Journal
+
+    :param user: The user to check for role.
+    :type user: Account
+
+    :return: True if the user has typesetter role for the journal, False otherwise.
+    :rtype: bool
+    """
+    return user.check_role(journal, constants.TYPESETTER_ROLE, staff_override=False)
+
+
 def has_main_director_role(journal: Journal, user: Account) -> bool:
     """
     Check if the given user has _main_ director role for the given journal.

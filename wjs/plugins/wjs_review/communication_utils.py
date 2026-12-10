@@ -23,7 +23,11 @@ from utils.setting_handler import get_setting
 
 from wjs.jcom_profile import constants
 from wjs.jcom_profile.constants import EO_GROUP
-from wjs.jcom_profile.permissions import has_director_role, has_eo_role
+from wjs.jcom_profile.permissions import (
+    has_director_role,
+    has_eo_role,
+    has_typesetter_role,
+)
 from wjs.jcom_profile.utils import get_eo_user, render_template_from_setting
 
 from . import permissions
@@ -83,7 +87,19 @@ def _user_has_eo_group(user: Account) -> bool:
 def get_messages_related_to_me(
     user: Account, article: Article | None = None, journal: Journal | None = None
 ) -> QuerySet[Message]:
-    """Return a queryset of messages that can be of interest to the given user."""
+    """Return a queryset of messages that can be of interest to the given user.
+
+    Visibility depends on the user's role:
+
+    - EO / superusers: all messages, plus notes written by EO members;
+    - directors: all messages but notes, plus their own notes; papers they authored are excluded
+      unless they are actor / recipient;
+    - everybody else: messages they wrote or received.
+
+    On top of that, everybody sees "generic" messages (without recipients) and users with the typesetter
+    role on the journal (even if not assigned to the paper) also see notes written by EO members; for a
+    director who is also a typesetter, this wins over the authored papers exclusion (only for EO notes).
+    """
     content_type = ContentType.objects.get_for_model(Article)
 
     # Track read status: this query is used to annotate messages as read (if recipient and mark as read) or
@@ -123,15 +139,17 @@ def get_messages_related_to_me(
     has_any_recipient = Exists(MessageRecipients.objects.filter(message_id=OuterRef("pk")))
 
     excluded = None
-    if user.is_superuser or has_eo_role(user):
+    # Use a subquery instead of Q(actor__groups__name=EO_GROUP) to avoid a JOIN that would cause fan-out
+    eo_users = Account.objects.filter(groups__name=EO_GROUP)
+    # EO notes: notes created by any member of the EO group
+    eo_notes = Q(message_type=Message.MessageTypes.NOTE) & Q(actor__in=eo_users)
+    is_eo_or_staff = user.is_superuser or has_eo_role(user)
+    # Typesetters (role-based, not only the one assigned to the paper) also see the EO notes (wjs/specs#3491).
+    # EO/staff already see the EO notes: skip the role query for them.
+    sees_eo_notes_as_typesetter = not is_eo_or_staff and has_typesetter_role(journal, user)
+    if is_eo_or_staff:
         # EO/staff have access to all the messages (excluding the generic users notes) + EO personal notes
-        # Use a subquery instead of Q(actor__groups__name=EO_GROUP) to avoid a JOIN that would cause fan-out
-        eo_users = Account.objects.filter(groups__name=EO_GROUP)
-        by_current_user = Q(
-            # - EO notes: notes created by any member of the EO group
-            Q(message_type=Message.MessageTypes.NOTE)
-            & Q(actor__in=eo_users),
-        ) | Q(
+        by_current_user = eo_notes | Q(
             # - All non notes messages (pk__gt=0 is used to have an always true condition)
             ~Q(message_type=Message.MessageTypes.NOTE)
             & Q(pk__gt=0),
@@ -155,7 +173,7 @@ def get_messages_related_to_me(
         # We must use a negative Q syntax + filter (applied last at the end of the function) because using
         # exclude function creates wrong queries: we must then use a filter and NOT query
         # _has_recipient annotation avoids the M2M JOIN on recipients
-        excluded = ~Q(
+        authored_by_director = (
             # Exclude all the authored articles
             Q(content_type=content_type)
             & Q(object_id__in=authored_articles)
@@ -163,10 +181,17 @@ def get_messages_related_to_me(
             & ~Q(actor=user)
             & ~Q(_has_recipient=True)
         )
+        if sees_eo_notes_as_typesetter:
+            # Unless it's an EO note and the director is also a typesetter: the typesetter rule wins (wjs/specs#3491)
+            authored_by_director &= ~eo_notes
+        excluded = ~authored_by_director
     else:
         # if they have some relation with me
         # _has_recipient annotation avoids the M2M JOIN on recipients
         by_current_user = Q(actor=user) | Q(_has_recipient=True)
+    if sees_eo_notes_as_typesetter:
+        # Added on top of the role branch above, so that e.g. a director-typesetter sees both.
+        by_current_user |= eo_notes
     # if they are "generic" messages (no recipients at all)
     generic_message = Q(_has_any_recipient=False)
     messages = (
