@@ -193,6 +193,8 @@ WJS_REVIEW_CHECK_FUNCTIONS = {
     None: (
         "plugins.wjs_review.events.checks.always_accept",
         "plugins.wjs_review.events.checks.check_blacklisted_authors",
+        # Must stay after check_blacklisted_authors, so that the blacklist AC is still evaluated on held papers.
+        "plugins.wjs_review.events.checks.hold_iop_submission_for_eo_check",
     ),
 }
 

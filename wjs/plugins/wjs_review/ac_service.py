@@ -99,8 +99,9 @@ REVIEWS_COMPLETED = "reviews_completed_decision_needed"
 INCOMPLETE_SUBMISSION = "incomplete_submission"
 """Author: the submission was left unfinished."""
 
-SUBMISSION_TO_CHECK = "submission_to_check"
-"""EO: the submission needs manual checking (PaperMightHaveIssues)."""
+SUBMISSION_CHECK_OVERDUE = "submission_check_overdue"
+"""EO: a new submission held in PaperMightHaveIssues for the EO check has not been released within 36 h
+(wjs/specs#3186)."""
 
 BLACKLISTED_AUTHOR = "blacklisted_author"
 """EO: at least one author's email is on the global blacklist."""
@@ -216,6 +217,7 @@ TIME_BASED_AC_CODES: set[str] = {
     APPEAL_LATE,
     TYPESETTER_LATE,
     AUTHOR_PROOFING_LATE,
+    SUBMISSION_CHECK_OVERDUE,
 }
 """AC codes that depend on elapsed time and should be re-evaluated daily.
 
@@ -932,7 +934,9 @@ STATE_ROLE_AC_MAP: dict[tuple[str, str], list[str]] = {
     # -- Accepted --
     ("Accepted", "eo"): [ACCESS_MODE_TO_CHECK],
     # -- PaperMightHaveIssues --
-    ("PaperMightHaveIssues", "eo"): [SUBMISSION_TO_CHECK, BLACKLISTED_AUTHOR],
+    # Every paper in PaperMightHaveIssues is a new IoP submission held for the EO check (wjs/specs#3186): no
+    # "submission to check" AC (the checkers filter by status), an overdue AC for all EOs, no director entry.
+    ("PaperMightHaveIssues", "eo"): [SUBMISSION_CHECK_OVERDUE, BLACKLISTED_AUTHOR],
     # -- TypesetterSelected --
     ("TypesetterSelected", "typesetter"): [TYPESETTER_LATE],
     ("TypesetterSelected", "eo"): [TYPESETTER_LATE],
@@ -1486,10 +1490,14 @@ class ACStateEvaluator:
         for role in roles:
             self._upsert_for_role(role, INCOMPLETE_SUBMISSION, "Partial submission to be completed or withdrawn")
 
-    def _evaluate_submission_to_check(self, roles: list[str]) -> None:
-        """EO: submission needs manual checking."""
+    def _evaluate_submission_check_overdue(self, roles: list[str]) -> None:
+        """EO: a held new submission has not been released within the expected time."""
+        msg = conditions.submission_check_is_overdue(self.article)
         for role in roles:
-            self._upsert_for_role(role, SUBMISSION_TO_CHECK, "Submission to be checked")
+            if msg:
+                self._upsert_for_role(role, SUBMISSION_CHECK_OVERDUE, msg)
+            else:
+                self._resolve_for_role(role, SUBMISSION_CHECK_OVERDUE)
 
     def _evaluate_blacklisted_author(self, roles: list[str]) -> None:
         """EO: at least one author email is on the global blacklist.

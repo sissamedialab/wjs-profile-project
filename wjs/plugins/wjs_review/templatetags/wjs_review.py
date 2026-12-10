@@ -43,6 +43,7 @@ from ..communication_utils import MESSAGE_TYPE_ICONS
 from ..conditions import (
     needs_article_data_for_social_media_without_translation,
     needs_extra_files,
+    state_hidden_from_user,
 )
 from ..custom_types import BootstrapButtonProps, ReviewAssignmentActionConfiguration
 from ..logic import (
@@ -1014,6 +1015,14 @@ def get_pending_reviews_in_timeframe(user: Account) -> int:
 
 
 @register.filter()
+def state_label_for(workflow: ArticleWorkflow, user: Account) -> str:
+    """Return the state label of the article as the user may see it (see :py:func:`state_hidden_from_user`)."""
+    if state_hidden_from_user(workflow, user):
+        return ArticleWorkflow.ReviewStates.SUBMITTED.label
+    return workflow.state_label
+
+
+@register.filter()
 def get_final_decision_or_withdrawn_date(workflow: ArticleWorkflow) -> str:
     """Return withdrawn date or the date of the final editor decision."""
     if workflow.state == ArticleWorkflow.ReviewStates.WITHDRAWN:
@@ -1027,6 +1036,9 @@ def get_final_decision_or_withdrawn_date(workflow: ArticleWorkflow) -> str:
         ],
     ).last():
         return decision.modified.strftime("%d-%b")
+    if workflow.state == ArticleWorkflow.ReviewStates.NOT_SUITABLE:
+        # Papers marked not suitable before reaching an editor have no EditorDecision (wjs/specs#3186).
+        return workflow.latest_state_change.strftime("%d-%b")
     return ""
 
 
