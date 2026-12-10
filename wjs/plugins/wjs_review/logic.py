@@ -5405,36 +5405,42 @@ class AccessModeSpecialRequestNotification:
 
 @dataclasses.dataclass
 class ToggleAttentionConditionDismissal:
-    """Dismiss an active attention condition, or restore a dismissed one, for the user it belongs to.
+    """Dismiss an active attention condition, or restore a dismissed one, to an explicit target state.
 
-    Only normal ACs can be dismissed: the unread-messages AC cannot, and an AC that is no longer active or dismissed
+    The owner may toggle the AC. EO ACs belong to the EO system user and are shared: every person with the EO role
+    may dismiss or restore them, and the person who dismisses is recorded in ``dismissed_by``. The target state is
+    explicit (``dismiss``), so a stale request (e.g. a second "dismiss") is a no-op and never flips the row back.
+
+    Only normal ACs can be toggled: the unread-messages AC cannot, and an AC that is no longer active or dismissed
     (e.g. resolved) cannot be toggled either.
     """
 
     attention_condition: AttentionCondition
     user: Account
+    dismiss: bool
 
     def _check_conditions(self, attention_condition: AttentionCondition) -> None:
         """Raise a ValidationError if the user cannot toggle the attention condition."""
-        from .ac_service import HAS_UNREAD_MESSAGE
+        from .ac_service import HAS_UNREAD_MESSAGE, can_toggle_dismissal
 
-        if attention_condition.user_id != self.user.pk:
-            raise ValidationError(_("You can only dismiss your own attention conditions."))
+        if not can_toggle_dismissal(attention_condition, self.user):
+            raise ValidationError(_("You cannot dismiss or restore this attention condition."))
         if attention_condition.code == HAS_UNREAD_MESSAGE:
             raise ValidationError(_("Unread messages cannot be dismissed."))
         if attention_condition.status not in (AttentionCondition.Status.ACTIVE, AttentionCondition.Status.DISMISSED):
             raise ValidationError(_("This attention condition no longer applies."))
 
     def run(self) -> AttentionCondition:
-        """Flip the attention condition between active and dismissed."""
+        """Set the attention condition to the target state, unless it is already there."""
         with transaction.atomic():
             attention_condition = AttentionCondition.objects.select_for_update().get(pk=self.attention_condition.pk)
             self._check_conditions(attention_condition)
-            if attention_condition.status == AttentionCondition.Status.ACTIVE:
-                attention_condition.status = AttentionCondition.Status.DISMISSED
-            else:
-                attention_condition.status = AttentionCondition.Status.ACTIVE
-            attention_condition.save(update_fields=["status", "updated_at"])
+            target = AttentionCondition.Status.DISMISSED if self.dismiss else AttentionCondition.Status.ACTIVE
+            if attention_condition.status == target:
+                return attention_condition
+            attention_condition.status = target
+            attention_condition.dismissed_by = self.user if self.dismiss else None
+            attention_condition.save(update_fields=["status", "dismissed_by", "updated_at"])
         return attention_condition
 
 

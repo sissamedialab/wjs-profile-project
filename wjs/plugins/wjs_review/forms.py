@@ -1231,7 +1231,9 @@ class ToggleMessageReadForm(forms.ModelForm):
 
 
 class ToggleAttentionConditionDismissalForm(forms.ModelForm):
-    """Dismiss or restore an attention condition of the user."""
+    """Dismiss or restore an attention condition the user may toggle."""
+
+    action = forms.ChoiceField(choices=(("dismiss", _("Dismiss")), ("restore", _("Restore"))))
 
     class Meta:
         model = AttentionCondition
@@ -1241,12 +1243,24 @@ class ToggleAttentionConditionDismissalForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.user = user
 
+    def clean(self) -> dict:
+        """Report a missing or invalid action as a non-field error, which the attention panel renders."""
+        cleaned_data = super().clean()
+        if "action" in self.errors:
+            self._errors.pop("action")
+            self.add_error(None, _("This page is out of date: reload it and try again."))
+        return cleaned_data
+
     def get_logic_instance(self) -> ToggleAttentionConditionDismissal:
         """Instantiate :py:class:`ToggleAttentionConditionDismissal` class."""
-        return ToggleAttentionConditionDismissal(attention_condition=self.instance, user=self.user)
+        return ToggleAttentionConditionDismissal(
+            attention_condition=self.instance,
+            user=self.user,
+            dismiss=self.cleaned_data["action"] == "dismiss",
+        )
 
     def save(self, commit: bool = True) -> AttentionCondition:
-        """Toggle the dismissal of the attention condition."""
+        """Set the dismissal of the attention condition to the requested state."""
         try:
             self.get_logic_instance().run()
         except ValidationError as e:

@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Iterable
 
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
 from django.db.models.functions import Lower
 from django.utils import timezone
 from submission.models import Article
@@ -65,7 +66,11 @@ from .models import (
     PastEditorAssignment,
     WjsEditorAssignment,
 )
-from .role_cache import get_or_refresh_role_cache_entry
+from .role_cache import (
+    CURRENT_REVIEWER_ROLE,
+    compute_role_for_article,
+    get_or_refresh_role_cache_entry,
+)
 
 if TYPE_CHECKING:
     from journal.models import Journal
@@ -254,7 +259,8 @@ def upsert_ac(
     The status of an existing row depends on what it was: a dismissed row stays
     dismissed (the user set it aside, and the condition still applies); any other
     row becomes active, so that a resolved row raised again is a new, active AC
-    and does not carry over a previous dismissal.
+    and does not carry over a previous dismissal. ``dismissed_by`` is kept while the
+    row stays dismissed and cleared whenever the row becomes active.
 
     This is the primary write primitive. All other write functions delegate to this.
 
@@ -287,7 +293,8 @@ def upsert_ac(
     )
     if ac.status not in (AttentionCondition.Status.ACTIVE, AttentionCondition.Status.DISMISSED):
         ac.status = AttentionCondition.Status.ACTIVE
-        ac.save(update_fields=["status", "updated_at"])
+        ac.dismissed_by = None
+        ac.save(update_fields=["status", "dismissed_by", "updated_at"])
     return ac
 
 
@@ -385,23 +392,16 @@ def _get_users_for_role(article: Article, role: str) -> list[Account]:
               "typesetter").
 
     Returns:
-        List of Account instances that hold the given role on the article.
+        List of Account instances that hold the given role on the article. For the "eo" role it is only the EO
+        system user of the article's journal, never the individual EO people (wjs-help#207).
     """
     candidates: list[Account] = []
 
     if role.upper() == constants.EO_GROUP:
         # EO is a journal-level role (group membership), not article-specific.
-        # We need to return:
-        # 1. The EO system user for this journal (created via get_eo_user, has
-        #    no AccountRole, only the EO group)
-        # 2. Human EO users who have an AccountRole for this journal's
-        #    (any role) AND are in the EO group.
-        eo_system_user = get_eo_user(article)
-        eo_humans = Account.objects.filter(
-            groups__name=constants.EO_GROUP,
-            accountrole__journal=article.journal,
-        ).distinct()
-        return list(set([eo_system_user] + list(eo_humans)))
+        # The office is treated as a whole: its ACs live only on the EO system
+        # user of the journal, never on each EO person (wjs-help#207).
+        return [get_eo_user(article)]
 
     elif role == constants.DIRECTOR_ROLE:
         candidates = list(
@@ -564,6 +564,122 @@ def resolve_ac_batch(article: Article, user: Account, codes: list[str]) -> None:
         code__in=codes,
         status__in=_RESOLVABLE_STATUSES,
     ).update(status=AttentionCondition.Status.RESOLVED)
+
+
+_EO_CODES_OUTSIDE_THE_MAP = (PRODUCTION_EXPORT_SEND_FAILED, BLACKLISTED_AUTHOR)
+"""Codes raised for "eo" by event-driven call sites that are not listed in STATE_ROLE_AC_MAP."""
+
+
+def codes_for_role(role: str) -> set[str]:
+    """Return every AC code that can be raised for a role, in any state.
+
+    It is the union of ``STATE_ROLE_AC_MAP[(state, role)]`` over all states. For "eo" the codes raised
+    outside the map (see ``_EO_CODES_OUTSIDE_THE_MAP``) are added.
+    """
+    codes: set[str] = set()
+    for (_state, map_role), map_codes in STATE_ROLE_AC_MAP.items():
+        if map_role == role:
+            codes.update(map_codes)
+    if role == "eo":
+        codes.update(_EO_CODES_OUTSIDE_THE_MAP)
+    return codes
+
+
+def _key_role_for_cleanup(article: Article, user: Account) -> str | None:
+    """Return the role of the user on the article as a key role of STATE_ROLE_AC_MAP, or None.
+
+    The role is computed exactly (not read from the cache): this is used for a one-shot data change.
+    """
+    role = compute_role_for_article(article, user)
+    if role == CURRENT_REVIEWER_ROLE:
+        role = constants.REVIEWER_ROLE
+    elif role == constants.COAUTHOR_ROLE:
+        role = constants.AUTHOR_ROLE
+    if role in {map_role for (_state, map_role) in STATE_ROLE_AC_MAP}:
+        return role
+    return None
+
+
+@dataclasses.dataclass(frozen=True)
+class EOCleanupResult:
+    """What :py:func:`cleanup_personal_eo_acs` did (or would do, on a dry run)."""
+
+    deleted: int
+    """Per-person EO rows deleted."""
+    dismissals_carried: int
+    """Shared EO rows that became dismissed because an EO person had dismissed their own copy."""
+
+
+def cleanup_personal_eo_acs(*, dry_run: bool = False) -> EOCleanupResult:
+    """Delete the per-person EO rows left from before EO ACs lived on the EO system user only (wjs-help#207).
+
+    Looks at the rows, in any status, with an EO code whose user is not the EO system user of the article's
+    journal. A row is kept when the user currently holds a role on the article for which the same code is mapped
+    in STATE_ROLE_AC_MAP (e.g. an EO person who is also the paper's editor): it is theirs, dismissal included.
+    Every other row is deleted. EO group membership is deliberately ignored, so that rows left on former EO
+    members are cleaned too.
+
+    Before deleting, personal dismissals are carried over: dismissing takes a deliberate action, so when at least
+    one EO person had dismissed their copy and the shared row of the EO system user is still active, the shared
+    row becomes dismissed, with the most recent dismisser as ``dismissed_by``. A shared row that is already
+    dismissed keeps its own dismisser; a resolved one (the condition has ended) is left alone.
+
+    Everything runs in one transaction. ``get_eo_user`` is get-or-create, so even a dry run may create the EO
+    system account of a journal that has none yet.
+
+    Args:
+        dry_run: Count what would change without changing anything.
+
+    Returns:
+        The number of rows deleted and of dismissals carried over (or that would be, when ``dry_run``).
+    """
+    with transaction.atomic():
+        eo_users: dict[int, int] = {}  # journal pk -> EO system user pk
+        role_codes: dict[str, set[str]] = {}  # key role -> codes that can be raised for it
+        to_delete: list[int] = []
+        # (article pk, code) -> (dismissed at, dismisser pk, EO system user pk) of the most recent personal dismissal
+        latest_dismissal: dict[tuple[int, str], tuple] = {}
+        rows = (
+            AttentionCondition.objects.select_for_update(of=("self",))
+            .filter(code__in=codes_for_role("eo"))
+            .select_related("article__journal", "user")
+        )
+        for row in rows.iterator():
+            journal = row.article.journal
+            if journal.pk not in eo_users:
+                eo_users[journal.pk] = get_eo_user(journal).pk
+            if row.user_id == eo_users[journal.pk]:
+                continue
+            role = _key_role_for_cleanup(row.article, row.user)
+            if role:
+                if role not in role_codes:
+                    role_codes[role] = codes_for_role(role)
+                if row.code in role_codes[role]:
+                    continue
+            to_delete.append(row.pk)
+            if row.status == AttentionCondition.Status.DISMISSED:
+                key = (row.article_id, row.code)
+                if key not in latest_dismissal or row.updated_at > latest_dismissal[key][0]:
+                    latest_dismissal[key] = (row.updated_at, row.user_id, eo_users[journal.pk])
+
+        to_dismiss: list[tuple[int, int]] = []  # (shared row pk, dismisser pk)
+        for (article_id, code), (_dismissed_at, dismisser_id, eo_user_id) in latest_dismissal.items():
+            shared = (
+                AttentionCondition.objects.select_for_update()
+                .filter(article_id=article_id, user_id=eo_user_id, code=code, status=AttentionCondition.Status.ACTIVE)
+                .first()
+            )
+            if shared is not None:
+                to_dismiss.append((shared.pk, dismisser_id))
+
+        if not dry_run:
+            for shared_pk, dismisser_id in to_dismiss:
+                AttentionCondition.objects.filter(pk=shared_pk).update(
+                    status=AttentionCondition.Status.DISMISSED, dismissed_by_id=dismisser_id, updated_at=timezone.now()
+                )
+            if to_delete:
+                AttentionCondition.objects.filter(pk__in=to_delete).delete()
+    return EOCleanupResult(deleted=len(to_delete), dismissals_carried=len(to_dismiss))
 
 
 # ============================================================================
@@ -850,8 +966,8 @@ for (_state, _role), _codes in STATE_ROLE_AC_MAP.items():
 class ArticleAttentionConditions:
     """The attention conditions a user can see on an article, split the way the templates show them.
 
-    Each AC in ``active`` and ``dismissed`` carries a ``dismissible`` flag: True when the AC belongs to the user,
-    False for the EO system user's rows shown to an EO person as a fallback (see ``visible_to``).
+    Each AC in ``active`` and ``dismissed`` carries a ``dismissible`` flag: True when the user may dismiss or restore
+    it (see ``can_toggle_dismissal``), i.e. the user's own rows and, for EO people, the EO system user's rows.
     Both lists are ordered by priority (most urgent first), then by creation.
     """
 
@@ -878,10 +994,32 @@ class ArticleAttentionConditions:
         return min(candidates, key=lambda ac: (ac.priority, ac.created_at)).message
 
 
+def can_toggle_dismissal(attention_condition: AttentionCondition, user: Account) -> bool:
+    """Return True if the user may dismiss or restore the attention condition.
+
+    The owner always may. Every person with the EO role may also toggle the ACs owned by the EO system user, which
+    are shared among them. Code and status are not checked here: the business logic does that.
+    """
+    if attention_condition.user_id == user.pk:
+        return True
+    return has_eo_role(user) and attention_condition.user_id == get_eo_user(attention_condition.article).pk
+
+
 def _attention_conditions_by_article(
-    attention_conditions: Iterable[AttentionCondition], user: Account, article_ids: Iterable[int]
+    attention_conditions: Iterable[AttentionCondition],
+    user: Account,
+    article_ids: Iterable[int],
+    *,
+    shared_owner_id: int | None = None,
 ) -> dict[int, ArticleAttentionConditions]:
-    """Split the given ACs, already ordered by relevance, into one ArticleAttentionConditions per article."""
+    """Split the given ACs, already ordered by relevance, into one ArticleAttentionConditions per article.
+
+    Args:
+        attention_conditions: The ACs to split, already ordered by relevance.
+        user: The user looking at the ACs.
+        article_ids: The articles that must be in the result.
+        shared_owner_id: The owner of the shared ACs the user may toggle (the EO system user, for EO people).
+    """
     result = {article_id: ArticleAttentionConditions() for article_id in article_ids}
     for ac in attention_conditions:
         attention = result.setdefault(ac.article_id, ArticleAttentionConditions())
@@ -889,7 +1027,7 @@ def _attention_conditions_by_article(
             if ac.status == AttentionCondition.Status.ACTIVE and attention.unread is None:
                 attention.unread = ac
             continue
-        ac.dismissible = ac.user_id == user.pk
+        ac.dismissible = ac.user_id in {user.pk, shared_owner_id}
         if ac.status == AttentionCondition.Status.ACTIVE:
             attention.active.append(ac)
         else:
@@ -907,16 +1045,19 @@ def get_articles_attention_conditions(
     Args:
         article_ids: The articles to look at (e.g. the ones on the current page of a listing).
         user: The user looking at the articles.
-        journal: The journal of the articles, to identify the EO system user.
+        journal: The journal of the articles, to identify the EO system user. When None (e.g. a press-level page)
+            only the user's own ACs are returned, and none is shared.
     """
     article_ids = list(article_ids)
     attention_conditions = (
         AttentionCondition.objects.for_articles(article_ids)
         .displayable()
         .visible_to(user, journal)
+        .select_related("dismissed_by")
         .order_by("priority", "created_at")
     )
-    return _attention_conditions_by_article(attention_conditions, user, article_ids)
+    shared_owner_id = get_eo_user(journal).pk if journal is not None and has_eo_role(user) else None
+    return _attention_conditions_by_article(attention_conditions, user, article_ids, shared_owner_id=shared_owner_id)
 
 
 def get_article_attention_conditions(article: Article, user: Account) -> ArticleAttentionConditions:
@@ -930,9 +1071,13 @@ def get_article_attention_conditions(article: Article, user: Account) -> Article
         AttentionCondition.objects.for_articles([article.pk])
         .displayable()
         .visible_to(user, article)
+        .select_related("dismissed_by")
         .order_by("priority", "created_at")
     )
-    return _attention_conditions_by_article(attention_conditions, user, [article.pk])[article.pk]
+    shared_owner_id = get_eo_user(article).pk if has_eo_role(user) else None
+    return _attention_conditions_by_article(attention_conditions, user, [article.pk], shared_owner_id=shared_owner_id)[
+        article.pk
+    ]
 
 
 def get_ac_priority(state: str, role: str, code: str) -> int:

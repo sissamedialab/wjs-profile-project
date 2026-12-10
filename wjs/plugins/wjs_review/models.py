@@ -2762,6 +2762,14 @@ class AttentionCondition(models.Model):
         choices=Status.choices,
         default=Status.ACTIVE,
     )
+    dismissed_by = models.ForeignKey(
+        Account,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text=_("Who dismissed the attention condition, while it is dismissed."),
+    )
     priority = models.IntegerField(
         default=99,
         help_text=_(
