@@ -14,10 +14,11 @@ from django.contrib.auth import get_user_model, login
 from django.contrib.auth.models import Group
 from django.contrib.contenttypes.models import ContentType
 from django.core import mail
+from django.core.exceptions import ValidationError
 from django.core.files import File as DjangoFile
 from django.core.handlers.base import BaseHandler
 from django.http import HttpRequest
-from django.test import Client
+from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import localtime, now
@@ -26,6 +27,7 @@ from journal.models import Journal
 from plugins.wjs_review import views
 from plugins.wjs_review.forms import MessageForm, SupervisorAssignEditorForm
 from plugins.wjs_review.logic import (
+    BLOCKED_MESSAGING_STATES,
     AssignToReviewer,
     AuthorHandleRevisionObsolete,
     HandleDecision,
@@ -2104,3 +2106,236 @@ def test_director_correspondence_author_does_not_see_own_article_messages(
     )
     own_msg.recipients.add(tuvok)
     assert get_messages_related_to_me(director, article).filter(pk=own_msg.pk).exists(), "actor sees it"
+
+
+# wjs/specs#3413: author <-> editor-in-charge messages are blocked on closed papers.
+# The test journal's code is "JCOM", which is exempt by default: tests expecting the block enable it with
+# BLOCK_ON_ALL_JOURNALS (also exercising the fallback on the `None` key for journals not listed).
+BLOCK_ON_ALL_JOURNALS = {None: True}
+
+
+def _set_workflow_state(article: Article, state: str) -> None:
+    """Force the workflow state, bypassing transitions (only the state matters to the messaging rule)."""
+    ArticleWorkflow.objects.filter(pk=article.articleworkflow.pk).update(state=state)
+    article.articleworkflow.refresh_from_db()
+
+
+@pytest.mark.parametrize("state", BLOCKED_MESSAGING_STATES)
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_author_and_editor_blocked_on_closed_paper(assigned_article: Article, state: str):
+    """On a closed paper the author and the editor-in-charge cannot write to each other, but can write to EO."""
+    _set_workflow_state(assigned_article, state)
+    author = assigned_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(assigned_article).editor
+    eo_system_user = get_eo_user(assigned_article)
+
+    author_recipients = HandleMessage.allowed_recipients_for_actor(author, assigned_article)
+    editor_recipients = HandleMessage.allowed_recipients_for_actor(editor, assigned_article)
+
+    assert editor not in author_recipients, "The author must not reach the editor-in-charge"
+    assert author not in editor_recipients, "The editor-in-charge must not reach the author"
+    assert eo_system_user in author_recipients, "The author must still reach EO"
+    assert eo_system_user in editor_recipients, "The editor must still reach EO"
+    assert not HandleMessage.can_write_to(author, assigned_article, editor)
+    assert not HandleMessage.can_write_to(editor, assigned_article, author)
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_appeal_editor_blocked(under_appeal_article_new_editor: Article, appeal_editor: JCOMProfile):
+    """During an appeal the blocked editor is the appeal editor."""
+    article = under_appeal_article_new_editor
+    author = article.correspondence_author
+    editor = appeal_editor.janeway_account
+    assert WjsEditorAssignment.objects.get_current(article).editor == editor
+
+    assert editor not in HandleMessage.allowed_recipients_for_actor(author, article)
+    assert author not in HandleMessage.allowed_recipients_for_actor(editor, article)
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_eo_unaffected_on_closed_paper(rejected_article: Article, eo_user: JCOMProfile):
+    """EO can still write to both the author and the editor-in-charge."""
+    editor = WjsEditorAssignment.objects.get_current(rejected_article).editor
+    eo_recipients = HandleMessage.allowed_recipients_for_actor(eo_user.janeway_account, rejected_article)
+    assert rejected_article.correspondence_author in eo_recipients
+    assert editor in eo_recipients
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_open_paper_unaffected(assigned_article: Article):
+    """A paper in review is not affected."""
+    author = assigned_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(assigned_article).editor
+    assert editor in HandleMessage.allowed_recipients_for_actor(author, assigned_article)
+    assert author in HandleMessage.allowed_recipients_for_actor(editor, assigned_article)
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_block_lifts_when_state_leaves(assigned_article: Article):
+    """When the paper leaves the closed states, author and editor can write to each other again."""
+    author = assigned_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(assigned_article).editor
+    _set_workflow_state(assigned_article, ArticleWorkflow.ReviewStates.UNDER_APPEAL)
+    assert editor not in HandleMessage.allowed_recipients_for_actor(author, assigned_article)
+
+    _set_workflow_state(assigned_article, ArticleWorkflow.ReviewStates.EDITOR_SELECTED)
+    assert editor in HandleMessage.allowed_recipients_for_actor(author, assigned_article)
+    assert author in HandleMessage.allowed_recipients_for_actor(editor, assigned_article)
+
+
+@pytest.mark.django_db
+def test_jcom_exempt_by_default(rejected_article: Article):
+    """With the default setting, JCOM (the test journal) is exempt."""
+    assert rejected_article.journal.code == "JCOM"
+    author = rejected_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(rejected_article).editor
+    assert editor in HandleMessage.allowed_recipients_for_actor(author, rejected_article)
+    assert author in HandleMessage.allowed_recipients_for_actor(editor, rejected_article)
+
+
+def _director_editor_closed_article(
+    submitted_article: Article,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+    director_editor: JCOMProfile,
+    fake_request: HttpRequest,
+    author_can_contact_director: bool,
+) -> tuple[Article, Account, Account]:
+    """Assign `director_editor` (main director) as editor-in-charge and close the paper.
+
+    :return: the article, the corresponding author and the main director / editor-in-charge.
+    """
+    author: Account = create_jcom_user("simple_author").janeway_account
+    submitted_article.correspondence_author = author
+    submitted_article.save()
+    submitted_article.authors.clear()
+    submitted_article.authors.add(author)
+    main_director: Account = director_editor.janeway_account
+    _assign_article(fake_request, submitted_article, main_director)
+    setting_handler.save_setting(
+        setting_group_name="wjs_review",
+        setting_name="author_can_contact_director",
+        journal=submitted_article.journal,
+        value=author_can_contact_director,
+    )
+    _set_workflow_state(submitted_article, ArticleWorkflow.ReviewStates.REJECTED)
+    return submitted_article, author, main_director
+
+
+@pytest.mark.parametrize("author_can_contact_director", (True, False))
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_editor_director_cannot_reach_author_on_closed_paper(
+    submitted_article: Article,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+    director_editor: JCOMProfile,
+    fake_request: HttpRequest,
+    review_settings,
+    author_can_contact_director: bool,
+):
+    """An editor-in-charge who is also a director cannot reach the author (neither via the editor nor the director
+    rules)."""
+    article, author, main_director = _director_editor_closed_article(
+        submitted_article, create_jcom_user, director_editor, fake_request, author_can_contact_director
+    )
+    assert author not in HandleMessage.allowed_recipients_for_actor(main_director, article)
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_author_cannot_reach_main_director_editor_on_closed_paper(
+    submitted_article: Article,
+    create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+    director_editor: JCOMProfile,
+    fake_request: HttpRequest,
+    review_settings,
+):
+    """The author cannot reach a main director who is editor-in-charge, even if authors can contact the director."""
+    article, author, main_director = _director_editor_closed_article(
+        submitted_article, create_jcom_user, director_editor, fake_request, author_can_contact_director=True
+    )
+    assert main_director not in HandleMessage.allowed_recipients_for_actor(author, article)
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_blocked_recipients_no_current_editor(assigned_article: Article):
+    """A closed paper without a current editor blocks nobody and does not raise."""
+    _set_workflow_state(assigned_article, ArticleWorkflow.ReviewStates.REJECTED)
+    WjsEditorAssignment.objects.filter(article=assigned_article).delete()
+    author = assigned_article.correspondence_author
+    assert HandleMessage.blocked_recipients_for_actor(author, assigned_article) == set()
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_run_rejects_blocked_recipient(rejected_article: Article):
+    """Sending to a blocked recipient bypassing the UI (e.g. a crafted POST) is refused."""
+    author = rejected_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(rejected_article).editor
+    message = Message(actor=author, target=rejected_article, subject="Hi", body="Hi")
+    with pytest.raises(ValidationError):
+        HandleMessage(message=message, form_data={"recipient": editor.pk, "attachment": None}).run()
+    assert not Message.objects.filter(actor=author, subject="Hi").exists()
+
+
+def _user_message(article: Article, actor: Account, recipient: Account, subject: str) -> Message:
+    """Create a user message on ``article`` from ``actor`` to ``recipient``."""
+    return log_operation(
+        message_subject=subject,
+        message_body=subject,
+        article=article,
+        actor=actor,
+        recipients=[recipient],
+        message_type=Message.MessageTypes.USER,
+    )
+
+
+def _messages_page(client: Client, article: Article, user: Account) -> str:
+    """Return the article messages page as seen by ``user``."""
+    client.force_login(user)
+    response = client.get(
+        f"/{article.journal.code}/plugins/wjs-review-articles/messages/{article.articleworkflow.pk}/"
+    )
+    assert response.status_code == 200
+    return response.content.decode()
+
+
+def _reply_url(article: Article, message: Message) -> str:
+    return reverse("wjs_message_reply", kwargs={"pk": article.articleworkflow.pk, "original_message_pk": message.pk})
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_reply_hidden_on_blocked_counterpart_messages(rejected_article: Article, eo_user: JCOMProfile, client: Client):
+    """On a closed paper "Reply" is hidden on the blocked counterpart's messages only."""
+    author = rejected_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(rejected_article).editor
+    eo = eo_user.janeway_account
+    m_editor = _user_message(rejected_article, editor, author, "From editor")
+    m_eo = _user_message(rejected_article, eo, author, "From EO")
+    m_author = _user_message(rejected_article, author, editor, "From author")
+
+    content = _messages_page(client, rejected_article, author)
+    assert "From editor" in content, "The editor's message must stay visible"
+    assert _reply_url(rejected_article, m_editor) not in content, "No Reply to the editor for the author"
+    assert _reply_url(rejected_article, m_eo) in content, "Reply to EO must stay"
+
+    content = _messages_page(client, rejected_article, editor)
+    assert "From author" in content, "The author's message must stay visible"
+    assert _reply_url(rejected_article, m_author) not in content, "No Reply to the author for the editor"
+
+
+@override_settings(WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS=BLOCK_ON_ALL_JOURNALS)
+@pytest.mark.django_db
+def test_reply_shown_on_open_paper(assigned_article: Article, client: Client):
+    """On a paper in review the author can reply to the editor."""
+    author = assigned_article.correspondence_author
+    editor = WjsEditorAssignment.objects.get_current(assigned_article).editor
+    m_editor = _user_message(assigned_article, editor, author, "From editor")
+    content = _messages_page(client, assigned_article, author)
+    assert _reply_url(assigned_article, m_editor) in content

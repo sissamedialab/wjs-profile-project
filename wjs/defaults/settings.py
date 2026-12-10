@@ -295,6 +295,16 @@ WJS_ARTICLE_WITHDRAWN_PRESS_NOTIFICATION_ENABLED = {
     "JCOMAL": False,
 }
 
+# Whether the corresponding author and the editor-in-charge are prevented from writing to each other while the paper
+# is Rejected, Not suitable or Under appeal (they can still write to EO). Keyed by journal code; journals not listed
+# use the `None` key.
+# https://gitlab.sissamedialab.it/wjs/specs/-/issues/3413
+WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS = {
+    None: True,
+    "JCOM": False,
+    "JCOMAL": False,
+}
+
 # Digest of the papers accepted since the previous digest, sent to the press office on fixed weekdays.
 # Journals not listed here get no digest. Weekdays follow Python's date.weekday(): Monday=0 ... Sunday=6.
 # https://gitlab.sissamedialab.it/wjs/specs/-/issues/1099
