@@ -221,6 +221,13 @@ states_when_article_is_considered_production_archived = [
     ArticleWorkflow.ReviewStates.READY_FOR_PUBLICATION,
     ArticleWorkflow.ReviewStates.PUBLISHED,
 ]
+# States of a paper that was accepted and is still on its way to (or already in) publication.
+# Withdrawn papers and papers whose acceptance was rolled back are not here (refs wjs/specs#1099).
+states_when_article_is_considered_accepted = states_when_article_is_considered_in_production + [
+    ArticleWorkflow.ReviewStates.SEND_TO_EDITOR_FOR_CHECK,
+    ArticleWorkflow.ReviewStates.PUBLICATION_IN_PROGRESS,
+    ArticleWorkflow.ReviewStates.PUBLISHED,
+]
 states_when_article_is_considered_author_pending = [
     ArticleWorkflow.ReviewStates.INCOMPLETE_SUBMISSION,
     ArticleWorkflow.ReviewStates.UNDER_APPEAL,
@@ -2565,6 +2572,39 @@ class WithdrawIncompleteReviews:
 
 
 @dataclasses.dataclass
+class SetReviewFileSharedWithAuthor:
+    """
+    Share a reviewer's attachment with the article's author, or stop sharing it.
+
+    Used by the editor decision and by the advanced admin's editor report page. It is silent: no message, no
+    notification.
+    """
+
+    assignment: WorkflowReviewAssignment
+    shared: bool
+
+    def run(self) -> WorkflowReviewAssignment:
+        """Set the review's ``shared_report`` flag and the author's permission on the review's files."""
+        with transaction.atomic():
+            PermissionAssignment.objects.update_or_create(
+                user=self.assignment.article.correspondence_author,
+                content_type_id=ContentType.objects.get_for_model(self.assignment).pk,
+                object_id=self.assignment.pk,
+                permission=PermissionAssignment.PermissionType.DENY,
+                defaults={
+                    "permission_secondary": (
+                        PermissionAssignment.BinaryPermissionType.ALL
+                        if self.shared
+                        else PermissionAssignment.BinaryPermissionType.DENY
+                    )
+                },
+            )
+            self.assignment.shared_report = self.shared
+            self.assignment.save()
+        return self.assignment
+
+
+@dataclasses.dataclass
 class HandleDecision:
     workflow: ArticleWorkflow
     form_data: dict[str, Any]
@@ -3110,21 +3150,7 @@ class HandleDecision:
                 self._update_send_review_file(assignment, value)
 
     def _update_send_review_file(self, assignment: WorkflowReviewAssignment, value: str):
-        PermissionAssignment.objects.update_or_create(
-            user=self.workflow.article.correspondence_author,
-            content_type_id=ContentType.objects.get_for_model(assignment).pk,
-            object_id=assignment.pk,
-            permission=PermissionAssignment.PermissionType.DENY,
-            defaults={
-                "permission_secondary": (
-                    PermissionAssignment.BinaryPermissionType.ALL
-                    if value == "yes"
-                    else PermissionAssignment.BinaryPermissionType.DENY
-                )
-            },
-        )
-        assignment.shared_report = value == "yes"
-        assignment.save()
+        SetReviewFileSharedWithAuthor(assignment=assignment, shared=value == "yes").run()
 
     def _get_editor_assignment(self) -> WjsEditorAssignment | None:
         """Return the current editor assignment (if any)."""

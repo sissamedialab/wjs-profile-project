@@ -2196,6 +2196,25 @@ class WorkflowReviewAssignment(ReviewAssignment):
                 if action.is_available(self, user, tag)
             ]
 
+    def is_file_shared_with_author(self) -> bool:
+        """
+        Tell if the article's author can see this review's attachment.
+
+        It is the same check the article page makes before showing the attachment to the author
+        (``details/elements/review_file_download.html``): the ``shared_report`` flag and the author's secondary
+        permission on the review.
+        """
+        from .logic__visibility import PermissionChecker
+
+        return self.shared_report and PermissionChecker()(
+            self.article.articleworkflow,
+            self.article.correspondence_author,
+            self,
+            permission_type=PermissionAssignment.BinaryPermissionType.ALL,
+            review_round=self.review_round.round_number,
+            secondary_permission=True,
+        )
+
     def unsent_reminders(self) -> QuerySet["Reminder"]:
         return Reminder.objects.filter(
             object_id=self.pk,
@@ -2850,13 +2869,14 @@ class BlacklistedAuthorEmail(models.Model):
 
 class AutomaticAssignmentAudit(models.Model):
     """
-    Why the automatic assignment picked a given editor, captured at decision time.
+    Why a given editor was picked, captured at decision time: by the automatic assignment, or by a supervisor on
+    the "Select new editor" page (``manual`` algorithm, storing the default algorithm's calculation shown there).
 
     Append-only log, deliberately not linked to WjsEditorAssignment: that row is hard-deleted on
     deassignment/reassignment, which is exactly when the audit history is most useful.
     ``workload_available``/``workload_cap`` hold whichever workload metric actually ran (monthly, ``brake_on``-aware
     cap from ``annotate_workload_availability`` on the default path, keyword match or not; open-articles metric on
-    the special-issue/JCOM paths).
+    the special-issue/JCOM paths; the chosen candidate's figures for manual selections).
     ``workload_available_30d`` holds the trailing-30-day availability that breaks ranking ties on the
     default path (empty elsewhere).
     ``keyword_score`` is the chosen editor's weighted keyword coverage (0-1) on the default path; empty elsewhere.
@@ -2866,6 +2886,7 @@ class AutomaticAssignmentAudit(models.Model):
         DEFAULT = "default", _("Default")
         DEFAULT_SPECIAL_ISSUE = "default_special_issue", _("Default (special issue)")
         JCOM = "jcom", _("JCOM")
+        MANUAL = "manual", _("Manual selection")
 
     article = models.ForeignKey(
         "submission.Article",
@@ -2900,6 +2921,11 @@ class AutomaticAssignmentAudit(models.Model):
 
     def __str__(self) -> str:
         return f"{self.article_id} → {self.editor_id} ({self.get_algorithm_display()})"
+
+    @property
+    def is_manual(self) -> bool:
+        """Return True when the editor was picked by hand rather than by the automatic algorithm."""
+        return self.algorithm == self.Algorithms.MANUAL
 
 
 class AutomaticAssignmentCandidate(models.Model):

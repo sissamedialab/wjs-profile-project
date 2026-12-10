@@ -11,7 +11,6 @@ from django.core import mail
 from django.core.exceptions import ValidationError
 from django.http import HttpRequest, HttpResponseRedirect, QueryDict
 from django.template.loader import render_to_string
-from django.test import override_settings
 from django.test.client import Client
 from django.urls import reverse
 from django.utils import translation
@@ -45,6 +44,7 @@ from ..models import (
     WorkflowReviewAssignment,
 )
 from ..permissions import is_article_editor
+from ..selection_snapshot import store_snapshot
 from ..templatetags.wjs_articles import user_is_coauthor
 from ..templatetags.wjs_review import get_editor_keywords, get_version_submission_date
 from ..views import (
@@ -1411,6 +1411,8 @@ def test_eo_select_editor(
     view.kwargs = {}
     view.setup(fake_request)
     view.object = submitted_workflow
+    # POST reads the calculation stored when the page was opened
+    store_snapshot(fake_request.session, submitted_workflow.article, view._compute_candidates())
     form = view.get_form()
     assert form.is_valid()
     response = view.form_valid(form)
@@ -1451,6 +1453,8 @@ def test_eo_select_new_editor(
     view.kwargs = {}
     view.setup(fake_request)
     view.object = assigned_article.articleworkflow
+    # POST reads the calculation stored when the page was opened
+    store_snapshot(fake_request.session, assigned_article, view._compute_candidates())
     form = view.get_form()
     assert form.is_valid()
     response = view.form_valid(form)
@@ -1474,7 +1478,7 @@ def test_supervisor_assign_editor_keeps_unavailable_visible_excludes_non_section
     review_settings,
 ):
     """
-    _editors_with_keywords keeps every SECTION_EDITOR_ROLE editor visible regardless of
+    The calculation keeps every SECTION_EDITOR_ROLE editor visible regardless of
     availability (matching wjs-develop's pre-existing behavior — availability differentiates,
     it never excludes) but still restricts the role set to SECTION_EDITOR_ROLE only (D6).
     """
@@ -1512,7 +1516,7 @@ def test_supervisor_assign_editor_keeps_unavailable_visible_excludes_non_section
     view.setup(fake_request)
     view.object = submitted_workflow
 
-    candidates = view._editors_with_keywords(search_text=None)
+    candidates = [candidate.editor for candidate in view._compute_candidates()]
 
     assert section_editor.janeway_account in candidates
     assert disabled_editor.janeway_account in candidates
@@ -1521,7 +1525,7 @@ def test_supervisor_assign_editor_keeps_unavailable_visible_excludes_non_section
 
 
 @pytest.mark.django_db
-def test_supervisor_assign_editor_annotates_and_orders_by_workload(
+def test_supervisor_assign_editor_reports_monthly_workload_and_orders_by_availability(
     submitted_workflow: ArticleWorkflow,
     fake_request: HttpRequest,
     section_editor: JCOMProfile,
@@ -1529,7 +1533,7 @@ def test_supervisor_assign_editor_annotates_and_orders_by_workload(
     review_settings,
 ):
     """
-    _editors_with_keywords annotates available_workload_month and orders candidates with no
+    The calculation reports the monthly availability and orders candidates with no
     keyword match (both editors here have none) by descending 30-day workload availability.
     """
     journal = submitted_workflow.article.journal
@@ -1559,12 +1563,12 @@ def test_supervisor_assign_editor_annotates_and_orders_by_workload(
     view.setup(fake_request)
     view.object = submitted_workflow
 
-    candidates = list(view._editors_with_keywords(search_text=None))
+    candidates = view._compute_candidates()
 
-    section_editor_candidate = next(c for c in candidates if c.pk == section_editor.janeway_account.pk)
-    high_availability_candidate = next(c for c in candidates if c.pk == high_availability_editor.janeway_account.pk)
-    assert section_editor_candidate.available_workload_month == 1
-    assert high_availability_candidate.available_workload_month == 10
+    section_editor_candidate = next(c for c in candidates if c.editor == section_editor.janeway_account)
+    high_availability_candidate = next(c for c in candidates if c.editor == high_availability_editor.janeway_account)
+    assert section_editor_candidate.monthly_workload == 1
+    assert high_availability_candidate.monthly_workload == 10
     assert candidates.index(high_availability_candidate) < candidates.index(section_editor_candidate)
 
 
@@ -1578,11 +1582,10 @@ def test_supervisor_assign_editor_ranks_keyword_match_ahead_of_no_match(
     review_settings,
 ):
     """
-    _editors_with_keywords must rank a real keyword match ahead of a non-match.
+    The calculation must rank a real keyword match ahead of a non-match.
 
-    Regression guard for the manual-view ordering mirroring rank_editor_parameters: the view orders by
-    keyword_score nulls-last. Postgres sorts NULLs FIRST under a plain DESC order_by, so a non-matching
-    editor (keyword_score is NULL) would otherwise rank ahead of any editor with a real, even low-weight, match.
+    The page shows the default algorithm's ranking (rank_editor_parameters), so an editor with a match,
+    even a low-weight one, is ranked ahead of an editor sharing no keyword (no keyword score).
     """
     journal = submitted_workflow.article.journal
     submitted_workflow.article.keywords.add(keywords[0])
@@ -1618,12 +1621,12 @@ def test_supervisor_assign_editor_ranks_keyword_match_ahead_of_no_match(
     view.setup(fake_request)
     view.object = submitted_workflow
 
-    candidates = list(view._editors_with_keywords(search_text=None))
+    candidates = view._compute_candidates()
 
-    matched_candidate = next(c for c in candidates if c.pk == matched_editor.janeway_account.pk)
-    unmatched_candidate = next(c for c in candidates if c.pk == unmatched_editor.janeway_account.pk)
-    assert matched_candidate.max_matching_keyword_weight == 1
-    assert unmatched_candidate.max_matching_keyword_weight is None
+    matched_candidate = next(c for c in candidates if c.editor == matched_editor.janeway_account)
+    unmatched_candidate = next(c for c in candidates if c.editor == unmatched_editor.janeway_account)
+    assert matched_candidate.matching_keywords_count == 1
+    assert unmatched_candidate.matching_keywords_count == 0
     assert candidates.index(matched_candidate) < candidates.index(unmatched_candidate)
     assert matched_candidate.keyword_score is not None, "matched editor has a score"
     assert unmatched_candidate.keyword_score is None, "unmatched editor has no score"
@@ -1669,7 +1672,7 @@ def test_supervisor_assign_editor_ranks_by_keyword_score(
     view.setup(fake_request)
     view.object = submitted_workflow
 
-    candidates = list(view._editors_with_keywords(search_text=None))
+    candidates = [candidate.editor for candidate in view._compute_candidates()]
 
     assert candidates.index(broad) < candidates.index(narrow), "keyword_score orders the manual list"
 
@@ -1715,10 +1718,11 @@ def test_supervisor_assign_editor_breaks_score_ties_by_shared_keyword_count(
     view.setup(fake_request)
     view.object = submitted_workflow
 
-    candidates = list(view._editors_with_keywords(search_text=None))
+    candidates = view._compute_candidates()
 
-    scores = {c.pk: c.keyword_score for c in candidates}
+    scores = {c.editor.pk: c.keyword_score for c in candidates}
     assert scores[one_kwd.pk] == scores[two_kwds.pk], "precondition: equal keyword_score"
+    candidates = [c.editor for c in candidates]
     assert candidates.index(two_kwds) < candidates.index(one_kwd), "shared keyword count breaks the score tie"
 
 
@@ -1749,8 +1753,7 @@ def test_select_new_editor_page_shows_keyword_score(
     client = Client()
     client.force_login(eo_user.janeway_account)
 
-    with override_settings(WJS_SHOW_EDITOR_KEYWORDS=[journal.code]):
-        response = client.get(reverse("wjs_assign_editor", args=(submitted_workflow.pk,)))
+    response = client.get(reverse("wjs_assign_editor", args=(submitted_workflow.pk,)))
 
     content = response.content.decode()
     assert response.status_code == 200, "EO can open the page"

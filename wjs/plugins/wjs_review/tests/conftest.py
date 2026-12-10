@@ -1,7 +1,6 @@
 import glob
 import io
 import os
-import random
 import zipfile
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -654,9 +653,10 @@ def rfp_article(
 
 @pytest.fixture(scope="session")
 def http_server():
-    # we need a random port to avoid concurrency issues
-    random_port = random.randint(2702, 12702)  # ⇠ my birthday 🎂
-    server = ThreadedHTTPServer("localhost", random_port)
+    """Run a dummy jcomassistant server for the whole test session."""
+    # Port 0: the OS picks a free port, read back from `server.server.server_port`. A random port was not enough:
+    # pytest-randomly seeds `random` in the same way in every xdist worker, so all workers picked the same port.
+    server = ThreadedHTTPServer("localhost", 0)
     server.start()
     yield server
     server.stop()
@@ -760,6 +760,27 @@ def cleanup_test_files_from_folder_files(settings):
     yield
     for f in glob.glob(f"{settings.BASE_DIR}/files/**/*{TEST_FILES_EXTENSION}", recursive=True):
         os.unlink(f)
+
+
+@pytest.fixture
+def cleanup_own_article_files(settings):
+    """
+    Remove the article files the test wrote, current and replaced versions.
+
+    Unlike :py:func:`cleanup_test_files_from_folder_files`, it removes only the files recorded in the test's own
+    database, so tests running in parallel do not delete each other's files.
+    """
+    yield
+    paths = set()
+    for file in core_models.File.objects.exclude(article_id=None):
+        paths.add(file.self_article_path())
+        paths.update(
+            os.path.join(os.path.dirname(file.self_article_path()), old.uuid_filename)  # noqa: PTH118, PTH120
+            for old in file.history.all()
+        )
+    for path in paths:
+        if os.path.exists(path):  # noqa: PTH110
+            os.unlink(path)  # noqa: PTH108
 
 
 @pytest.fixture

@@ -664,6 +664,58 @@ Thank you and best regards,
         )
         return setting_1, setting_2
 
+    def publication_bundle_sent_to_publisher_notification() -> tuple[SettingValue, ...]:
+        subject_setting: SettingParams = {
+            "name": "publication_bundle_sent_to_publisher_subject",
+            "group": wjs_review_settings_group,
+            "types": "text",
+            "pretty_name": _("Subject for publication bundle sent to publisher notification to EO"),
+            "description": _(
+                "Subject of the message sent to EO when an article's publication bundle "
+                "has been sent to the publisher (at publication or on a later correction).",
+            ),
+            "is_translatable": False,
+        }
+        subject_setting_value: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": "Publication bundle sent to the publisher for article {{ article.pk }}",
+            "translations": {},
+        }
+        setting_1 = create_customization_setting(
+            subject_setting,
+            subject_setting_value,
+            subject_setting["name"],
+            force=force,
+        )
+        body_setting: SettingParams = {
+            "name": "publication_bundle_sent_to_publisher_body",
+            "group": wjs_review_settings_group,
+            "types": "rich-text",
+            "pretty_name": _("Body for publication bundle sent to publisher notification to EO"),
+            "description": _(
+                "Body of the message sent to EO when an article's publication bundle "
+                "has been sent to the publisher (at publication or on a later correction).",
+            ),
+            "is_translatable": False,
+        }
+        body_setting_value: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": (
+                "The publication bundle (PDF, XML, images and supplementary files) for article "
+                "{{ article.pk }} ({{ article.title }}) has been sent to the publisher as {{ bundle_name }}."
+            ),
+            "translations": {},
+        }
+        setting_2 = create_customization_setting(
+            body_setting,
+            body_setting_value,
+            body_setting["name"],
+            force=force,
+        )
+        return setting_1, setting_2
+
     def ready_for_typesetter_message() -> tuple[SettingValue, ...]:
         subject_setting: SettingParams = {
             "name": "ready_for_typesetter_subject",
@@ -2326,6 +2378,69 @@ Abstract:<br/>
         )
         return setting_1, setting_2
 
+    # refs specs#1099
+    def accepted_papers_press_digest_settings() -> tuple[SettingValue, ...]:
+        email_settings_group = get_group("email")
+        email_subject_settings_group = get_group("email_subject")
+        setting_params: SettingParams = {
+            "name": "accepted_papers_press_digest_subject",
+            "group": email_subject_settings_group,
+            "types": "text",
+            "pretty_name": "Subject of the digest of accepted papers sent to the press",
+            "description": "Email subject",
+            "is_translatable": True,
+        }
+        settingvalue_params: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": "[{{ journal.code }}] Manuscripts accepted for publication",
+            "translations": {},
+        }
+        setting_1 = create_customization_setting(
+            setting_params,
+            settingvalue_params,
+            "accepted papers press digest subject",
+            force=force,
+        )
+        setting_params: SettingParams = {
+            "name": "accepted_papers_press_digest_body",
+            "group": email_settings_group,
+            "types": "rich-text",
+            "pretty_name": "Body of the digest of accepted papers sent to the press",
+            "description": "Email body. Context: journal, workflows (the accepted papers, oldest acceptance first)",
+            "is_translatable": True,
+        }
+        settingvalue_params: SettingValueParams = {
+            "journal": None,
+            "setting": None,
+            "value": """{% for workflow in workflows %}
+<p>
+The {{ workflow.article.section.name }} <a href="{{ workflow.url }}">{{ workflow.preprint_id }}</a> was accepted in {{ journal.name }} on {{ workflow.article.date_accepted|date:"Y-m-d" }}:
+</p>
+<p>
+Authors:<br/>
+{{ workflow.article_authors_string }}
+</p>
+<p>
+Title:<br/>
+{{ workflow.article.title }}
+</p>
+<p>
+Abstract:<br/>
+{{ workflow.article.abstract|safe }}
+</p>
+{% endfor %}
+""",
+            "translations": {},
+        }
+        setting_2 = create_customization_setting(
+            setting_params,
+            settingvalue_params,
+            "accepted papers press digest body",
+            force=force,
+        )
+        return setting_1, setting_2
+
     def reviewer_report_type() -> tuple[SettingValue, ...]:
         reviewer_report_type_setting: SettingParams = {
             "name": "reviewer_report_type",
@@ -2578,11 +2693,13 @@ verify the access mode, copyright and licence. Mark this message as read when do
         csv_writer.write_settings(add_social_notification_when_article_is_published_settings())
         csv_writer.write_settings(add_coauthor_manually())
         csv_writer.write_settings(add_press_notification_when_article_is_withdrawn_settings())
+        csv_writer.write_settings(accepted_papers_press_digest_settings())
         csv_writer.write_settings(reviewer_report_type())
         csv_writer.write_settings(add_access_mode_request_notifications())
         csv_writer.write_settings(add_affiliation_changed_in_revision_notifications())
         csv_writer.write_settings(expected_galleys())
         csv_writer.write_settings(xml_sent_to_publisher_notification())
+        csv_writer.write_settings(publication_bundle_sent_to_publisher_notification())
         csv_writer.write_settings(typesetter_uploaded_typeset_preprint_message())
 
 

@@ -139,10 +139,10 @@ def user_can_view_assignment_audit(
     editor: Optional[Account],
 ) -> bool:
     """
-    Check if the user can open the automatic assignment audit for the article's current editor.
+    Check if the user can open the assignment audit for the article's current editor.
 
     The audit pages are only for EO and directors, and the link is only worth showing (the page would be a 404
-    otherwise) when an automatic assignment picked this very editor for the article.
+    otherwise) when an audit round, automatic or manual selection, picked this very editor for the article.
 
     .. block:: html
 

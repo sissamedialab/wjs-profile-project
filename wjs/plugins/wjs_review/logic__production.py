@@ -1234,24 +1234,77 @@ class SetPublisherConfirmedFlag:
         return self.workflow
 
 
-@dataclasses.dataclass
-class AttachGalleys:
-    """Attach some galley files to an Article.
+def check_ja_service_log(unpack_dir: Path) -> None:
+    """
+    Check the service log of an unpacked jcomassistant response, and re-emit its messages in our log.
 
-    Expect to find one HTML and one EPUB in `path`.
+    Every zip that jcomassistant returns (galleys and publication bundle alike) carries exactly one service log
+    (``galleys-output.srvc_log``), next to the per-format logs (``*.epub_log``, ``*.html_log``, ...) that we do
+    not read. So a missing log, or more than one, means that something went wrong upstream (specs#3192).
+
+    The log is expected to contain log-formatted lines such as ``DEBUG From: ...``.
+
+    Raises:
+        ValueError: if there is no service log, more than one, or if it reports any error or critical.
+
+    """
+    srvc_log_files = list(unpack_dir.glob("galley*.srvc_log"))
+    if not srvc_log_files:
+        raise ValueError("No service log in the jcomassistant response.")
+    if len(srvc_log_files) > 1:
+        names = sorted(path.name for path in srvc_log_files)
+        raise ValueError(f"Found {len(srvc_log_files)} service logs in the jcomassistant response: {names}.")
+
+    has_error_or_critical = False
+    with open(srvc_log_files[0]) as log_file:
+        for line in log_file:
+            if line.startswith("INFO"):
+                logger.info(f"JA {line[11:-1]}")
+            elif line.startswith("WARNING"):
+                logger.warning(f"JA {line[14:-1]}")
+            elif line.startswith("ERROR"):
+                logger.warning(f"JA {line[12:-1]}")
+                has_error_or_critical = True
+            elif line.startswith("CRITICAL"):
+                logger.warning(f"JA {line[15:-1]}")
+                has_error_or_critical = True
+            elif line.startswith("DEBUG"):
+                logger.debug(f"JA {line[12:-1]}")
+    if has_error_or_critical:
+        raise ValueError("Errors found in the jcomassistant service log.")
+
+
+def unpack_ja_zip(archive: bytes) -> Path:
+    """
+    Unpack a zip received from jcomassistant into a new temporary folder, and return the folder.
+
+    The caller should clean up if necessary.
+    """
+    path = Path(tempfile.mkdtemp())
+    with zipfile.ZipFile(BytesIO(archive)) as zip_archive:
+        # Note that we don't fear zip slip here, even with python < 3.12,
+        # because the archive comes from a trusted source
+        zip_archive.extractall(path)  # noqa: S202 - false positive: this is not tarfile.extractall()!
+    logger.debug(f"...jcomassistant processed files are in {path}.")
+    return path
+
+
+@dataclasses.dataclass
+class JAGalleySaver:
+    """Save the files found in an unpacked jcomassistant response as galleys of an article.
+
+    Every galley produced by jcomassistant is saved through here, whatever the flow, with one method per format:
+    ``save_<format>`` (e.g. ``save_pdf``). Formats are the ones of the ``expected_galleys`` setting.
 
     For HTML, scrape the source for <img> tags and look for the
-    src files (as in <img src=...>) inside `path`.
+    src files (as in <img src=...>) inside `unpack_dir`.
     """
-
-    archive_with_galleys: bytes
-    "Usually a zip/tar.gz file containing the raw galley files processed by jcomassistant"
 
     article: Article
     request: HttpRequest
 
-    expected_galleys: list[str]
-    "The galleys that we should process"
+    unpack_dir: Path
+    "Where the files received from jcomassistant have been unpacked"
 
     public_galley: bool = False
     """Control the public flag of the galleys.
@@ -1261,95 +1314,21 @@ class AttachGalleys:
 
     """
 
-    path: Path = dataclasses.field(init=False)
-    "Path of the tmpdir where the upack-method unpacked the received files"
+    def can_save(self, galley_format: str) -> bool:
+        """Say whether we know how to save a galley of the given format."""
+        return callable(getattr(self, f"save_{galley_format}", None))
 
-    def unpack_zip_from_jcomassistant(self) -> Path:
+    def save(self, galley_format: str) -> Galley:
         """
-        Unpack a zip.
-
-        Create and use a temporary folder.
-        The caller should clean up if necessary.
-        """
-        self.path = tempfile.mkdtemp()
-        with zipfile.ZipFile(BytesIO(self.archive_with_galleys)) as zip_archive:
-            # Note that we don't fear zip slip here, even with python < 3.12,
-            # because the archive comes from a trusted source
-            zip_archive.extractall(self.path)  # noqa: S202 - false positive: this is not tarfile.extractall()!
-
-        self.path = Path(self.path)
-
-        logger.debug(f"...jcomassistant processed files are in {self.path}.")
-        return self.path
-
-    def reemit_info_and_up(self, unpack_dir: Path) -> bool:
-        """
-        Emit as log messages lines read from the given log file.
-
-        Expect the logfile to contain log-formatted lines suchs as:
-        DEBUG From: ...
-
-        Also return if any error or critical was found (return True if all is good).
-        """
-        has_error_or_critical = False
-        # log files are called something like
-        # - galleyXXX.epub_log
-        # - galleyXXX.html_log
-        # - galleYXXX.srvc_log
-        # We are going to use only the service log (*.srvc_log)
-        srvc_log_files = list(unpack_dir.glob("galley*.srvc_log"))
-        if len(srvc_log_files) != 1:
-            logger.warning(f"Found {len(srvc_log_files)} srvc_log files. Ask Elia")
-            if len(srvc_log_files) == 0:
-                return True
-        srvc_log_file = srvc_log_files[0]
-        with open(srvc_log_file) as log_file:
-            for line in log_file:
-                if line.startswith("INFO"):
-                    logger.info(f"JA {line[11:-1]}")
-                elif line.startswith("WARNING"):
-                    logger.warning(f"JA {line[14:-1]}")
-                elif line.startswith("ERROR"):
-                    logger.warning(f"JA {line[12:-1]}")
-                    has_error_or_critical = True
-                elif line.startswith("CRITICAL"):
-                    logger.warning(f"JA {line[15:-1]}")
-                    has_error_or_critical = True
-                elif line.startswith("DEBUG"):
-                    logger.debug(f"JA {line[12:-1]}")
-        return not has_error_or_critical
-
-    def _check_conditions(self):
-        """
-        Ensure we can proceed:
-        - check for errors in the JA log files
-        - check that all galleys have been created (the log file should report any issue, but still...👾)
-        - check that we know how to process every galley
+        Save the galley of the given format.
 
         Raises:
-            ValueError: if there were any errors upstream or if se don't know how to process some galley
-
-            FileNotFoundError: if any of the expected file could not be found
+            ValueError: if we don't know how to save a galley of the given format.
 
         """
-        # NB: self.path is set in the run() method after unpacking the processed files received from jcomassistant
-        if not self.reemit_info_and_up(self.path):
-            msg = f"Errors found during galley generation for {self.article.id}."
-            # We do not log any message, because it is common to have some errors in the initial phases of typesetting
-            raise ValueError(msg)
-
-        for expected_galley in self.expected_galleys:
-            extension = expected_galley
-            if not any(self.path.glob(f"*.{extension}")):
-                msg = f"Missing galley with extension {extension} for {self.article.id}."
-                # If this happens there might be some kind of miss-understanding with upstream:
-                # if any file is missing, some error should have been reported!
-                logger.error(msg)
-                raise FileNotFoundError(msg)
-
-            if not hasattr(self, f"save_{expected_galley}"):
-                msg = f"Cannot process galley {expected_galley} for {self.article.id}."
-                raise ValueError(msg)
+        if not self.can_save(galley_format):
+            raise ValueError(f"Cannot process galley {galley_format} for {self.article.id}.")
+        return getattr(self, f"save_{galley_format}")()
 
     def store_galleyimage(self, image_pathname: Path, galley: Galley) -> JanewayFile:
         """Get the image from the processed archive, save it, and link it to the galley.
@@ -1359,7 +1338,7 @@ class AttachGalleys:
 
         """
         if not image_pathname.exists():
-            archive_content = [str(p) for p in self.path.rglob("*")]
+            archive_content = [str(p) for p in self.unpack_dir.rglob("*")]
             msg = (
                 f"Img {image_pathname.absolute()} does not exist"
                 f" (article {self.article.id}; {'📁-'.join(archive_content)})"
@@ -1389,7 +1368,7 @@ class AttachGalleys:
         images = html.findall(".//img")
         for image_element in images:
             # We expect the "src" attribute to contain a relative pathname
-            img_src = self.path.joinpath(image_element.attrib["src"])
+            img_src = self.unpack_dir.joinpath(image_element.attrib["src"])
             img_obj = self.store_galleyimage(img_src, galley)
             # Remember that, in the HTML galley, the `src` attribute is relative to the article's URL
             image_element.attrib["src"] = img_obj.label
@@ -1402,10 +1381,10 @@ class AttachGalleys:
 
         Raises:
             RuntimeError: if no galley with the given suffix can be found, because this should have already been
-            verified by _check_conditions()
+            verified by the caller
 
         """
-        candidates = [f for f in self.path.iterdir() if f.suffix == suffix]
+        candidates = [f for f in self.unpack_dir.iterdir() if f.suffix == suffix]
         if len(candidates) < 1:
             msg = f"No galley with suffix {suffix} for {self.article.id}! This should have already been checked."
             raise RuntimeError(msg)
@@ -1414,7 +1393,7 @@ class AttachGalleys:
             logger.error(f"Found {len(candidates)} files with suffix {suffix} for {self.article.id}")
         return candidates[0]
 
-    def save_html(self):
+    def save_html(self) -> Galley:
         """Set the first html file as HTML galley.
 
         Process it to adapt to our web page (drop how-to-cite, etc.)
@@ -1456,60 +1435,113 @@ class AttachGalleys:
             galley.file.mime_type = expected_mimetype
             galley.file.save()
 
-    def save_epub(self):
-        """Set the first epub file as EPUB galley."""
-        epub_galley_filename = self._get_singlegalley_path(suffix=".epub")
-        epub_galley_file = File(open(epub_galley_filename, "rb"), name=epub_galley_filename.name)
-        file_mimetype = "application/epub+zip"
-        label, _language = decide_galley_label(file_name=str(epub_galley_filename), file_mimetype=file_mimetype)
+    def _save_simple_galley(self, suffix: str, file_mimetype: str) -> Galley:
+        """Set the first file with the given suffix as galley, as it is, labelled after its mime type."""
+        galley_filename = self._get_singlegalley_path(suffix=suffix)
+        galley_file = File(open(galley_filename, "rb"), name=galley_filename.name)
+        label, _language = decide_galley_label(file_name=str(galley_filename), file_mimetype=file_mimetype)
         galley = save_galley(
             article=self.article,
             request=self.request,
-            uploaded_file=epub_galley_file,
+            uploaded_file=galley_file,
             is_galley=True,
             label=label,
             save_to_disk=True,
             public=self.public_galley,
         )
-        logger.debug(f"EPUB galley {label} set onto {self.article.id}")
+        logger.debug(f"{suffix} galley {label} set onto {self.article.id}")
         return galley
 
-    def save_pdf(self):
+    def save_epub(self) -> Galley:
+        """Set the first epub file as EPUB galley."""
+        return self._save_simple_galley(suffix=".epub", file_mimetype="application/epub+zip")
+
+    def save_pdf(self) -> Galley:
+        """Set the first pdf file as PDF galley."""
+        return self._save_simple_galley(suffix=".pdf", file_mimetype="application/pdf+zip")
+
+    def save_xml(self) -> Galley:
+        """Set the first xml file as XML galley (e.g. the IOP front/back-matter XML, specs#3192)."""
+        return self._save_simple_galley(suffix=".xml", file_mimetype="application/xml")
+
+
+@dataclasses.dataclass
+class AttachGalleys:
+    """Attach some galley files to an Article.
+
+    Unpack the jcomassistant response, check it, and save the expected galleys through a `JAGalleySaver`.
+    """
+
+    archive_with_galleys: bytes
+    "Usually a zip/tar.gz file containing the raw galley files processed by jcomassistant"
+
+    article: Article
+    request: HttpRequest
+
+    expected_galleys: list[str]
+    "The galleys that we should process"
+
+    public_galley: bool = False
+    """Control the public flag of the galleys.
+
+    Galleys have a "public" flag, that, together with the "article" FK, control if the galley should be visible in the
+    paper's landing page.
+
+    """
+
+    path: Path = dataclasses.field(init=False)
+    "Path of the tmpdir where the upack-method unpacked the received files"
+
+    galley_saver: JAGalleySaver = dataclasses.field(init=False)
+    "Saves the galleys found in `path`"
+
+    def _check_conditions(self):
         """
-        Set the first pdf file as PDF galley.
+        Ensure we can proceed:
+        - check for errors in the JA log files
+        - check that all galleys have been created (the log file should report any issue, but still...👾)
+        - check that we know how to process every galley
 
         Raises:
-            ValueError: if the PDF galleys is missing.
+            ValueError: if there were any errors upstream or if se don't know how to process some galley
+
+            FileNotFoundError: if any of the expected file could not be found
 
         """
-        pdf_galley_filename = self._get_singlegalley_path(suffix=".pdf")
-        pdf_galley_file = File(open(pdf_galley_filename, "rb"), name=pdf_galley_filename.name)
-        file_mimetype = "application/pdf+zip"
-        label, _language = decide_galley_label(file_name=str(pdf_galley_filename), file_mimetype=file_mimetype)
-        galley = save_galley(
-            article=self.article,
-            request=self.request,
-            uploaded_file=pdf_galley_file,
-            is_galley=True,
-            label=label,
-            save_to_disk=True,
-            public=self.public_galley,
-        )
-        logger.debug(f"PDF galley {label} set onto {self.article.id}")
-        return galley
+        # NB: self.path is set in the run() method after unpacking the processed files received from jcomassistant
+        try:
+            check_ja_service_log(self.path)
+        except ValueError as exception:
+            # We do not log any message, because it is common to have some errors in the initial phases of typesetting
+            raise ValueError(f"Galley generation failed for {self.article.id}. {exception}") from exception
+
+        for expected_galley in self.expected_galleys:
+            extension = expected_galley
+            if not any(self.path.glob(f"*.{extension}")):
+                msg = f"Missing galley with extension {extension} for {self.article.id}."
+                # If this happens there might be some kind of miss-understanding with upstream:
+                # if any file is missing, some error should have been reported!
+                logger.error(msg)
+                raise FileNotFoundError(msg)
+
+            if not self.galley_saver.can_save(expected_galley):
+                msg = f"Cannot process galley {expected_galley} for {self.article.id}."
+                raise ValueError(msg)
 
     def _save_all_galleys(self) -> list[Galley]:
         """Save all galleys created by JA."""
-        galleys_created = []
-        for expected_galley in self.expected_galleys:
-            save_galley_method = getattr(self, f"save_{expected_galley}")
-            galleys_created.append(save_galley_method())
-        return galleys_created
+        return [self.galley_saver.save(expected_galley) for expected_galley in self.expected_galleys]
 
     def run(self):
         # TODO: review me with specs#774: missing management of multilingual papers and PDF compilation
         try:
-            self.path = self.unpack_zip_from_jcomassistant()
+            self.path = unpack_ja_zip(self.archive_with_galleys)
+            self.galley_saver = JAGalleySaver(
+                article=self.article,
+                request=self.request,
+                unpack_dir=self.path,
+                public_galley=self.public_galley,
+            )
             self._check_conditions()
             galleys_created = self._save_all_galleys()
 
@@ -1817,6 +1849,43 @@ class JcomAssistantClient:
     galleys_to_request: list[str]
     "The galleys that we should expect"
 
+    def _archive_path(self) -> Path:
+        """
+        Return the path of the archive to send.
+
+        Raises:
+            NotImplementedError: if WJS is unable to process the file/path.
+
+        """
+        # TODO: please decide what you want!
+        if isinstance(self.archive_with_files_to_process, JanewayFile):  # File???
+            return Path(self.archive_with_files_to_process.self_article_path())
+        if isinstance(self.archive_with_files_to_process, Path):
+            return self.archive_with_files_to_process
+        raise NotImplementedError(
+            f"Don't know how to open {type(self.archive_with_files_to_process)} for jcomassistant processing!",
+        )
+
+    def _check_response(self, response: requests.Response) -> requests.Response:
+        """
+        Return the response if it is OK, otherwise notify the user.
+
+        Raises:
+            ValueError: if the server does not return 200/OK code.
+
+        """
+        if response.status_code != 200:
+            article = self.archive_with_files_to_process.article
+            communication_utils.notify_async_event(
+                message_subject="Unexpected status code from jcomassistant",
+                message_body=f"Please check JCOMAssistant service status.\n{response.content}\n{article.url}",
+                recipients=[self.user],
+                article=article,
+            )
+            logger.error(f"Unexpected status code {response.status_code} from jcomassistant for {article}.")
+            raise ValueError(f"Unexpected status code {response.status_code}.")
+        return response
+
     def ask_jcomassistant_to_process(self) -> requests.Response:
         """
         Send the given zip file to jcomassistant for galley processing.
@@ -1829,33 +1898,320 @@ class JcomAssistantClient:
             NotImplementedError: if WJS is unable to process the file/path.
 
         """
-        # TODO: please decide what you want!
-        if isinstance(self.archive_with_files_to_process, JanewayFile):  # File???
-            file_path = self.archive_with_files_to_process.self_article_path()
-        elif isinstance(self.archive_with_files_to_process, Path):
-            file_path = self.archive_with_files_to_process
-        else:
-            raise NotImplementedError(
-                f"Don't know how to open {type(self.archive_with_files_to_process)} for jcomassistant processing!",
-            )
-
+        file_path = self._archive_path()
         galley_list: list[tuple[str, str]] = [("generate", galley) for galley in self.galleys_to_request]
         url = f"{settings.JCOMASSISTANT_URL}galleys?{urlencode(galley_list)}"
-        file_path = Path(file_path)
         files = {"file": (file_path.name, file_path.open("rb"), "application/zip")}
         logger.debug(f"Contacting jcomassistant service at {url}...")
         response = requests.post(url=url, files=files)  # noqa: S113 (consciuosly disabling timeout)
-        if response.status_code != 200:
-            article = self.archive_with_files_to_process.article
-            communication_utils.notify_async_event(
-                message_subject="Unexpected status code from jcomassistant",
-                message_body=f"Please check JCOMAssistant service status.\n{response.content}\n{article.url}",
-                recipients=[self.user],
-                article=article,
-            )
-            logger.error(f"Unexpected status code {response.status_code} from jcomassistant for {article}.")
-            raise ValueError(f"Unexpected status code {response.status_code}.")
-        return response
+        return self._check_response(response)
+
+    def ask_jcomassistant_for_publication_bundle(self, esms_zip: Optional[bytes]) -> requests.Response:
+        """
+        Send the given zip file, and the ESMs if any, to jcomassistant to build the publication bundle (specs#3192).
+
+        :param esms_zip: a zip with the ESMs (see `build_esms_zip`), or None when the paper has none: then the
+            ``esms`` field is left out, as JA expects.
+
+        Returns:
+            Response: a zip with the service log, the per-step logs and the bundle.
+
+        Raises:
+            ValueError: if the server does not return 200/OK code.
+            NotImplementedError: if WJS is unable to process the file/path.
+
+        """
+        file_path = self._archive_path()
+        url = f"{settings.JCOMASSISTANT_URL}iop_bundle"
+        with file_path.open("rb") as archive:
+            # JA refuses any upload that is not named *.zip and sent as application/zip
+            files = {"file": (file_path.name, archive, "application/zip")}
+            if esms_zip is not None:
+                files["esms"] = ("esms.zip", esms_zip, "application/zip")
+            logger.debug(f"Contacting jcomassistant service at {url}...")
+            response = requests.post(url=url, files=files)  # noqa: S113 (consciuosly disabling timeout)
+        return self._check_response(response)
+
+
+def build_esms_zip(article: Article) -> Optional[bytes]:
+    """
+    Zip every ESM (supplementary file) of the article, each named by its original file name (specs#3192).
+
+    All of them are sent: they are all published. The typesetter ensures that their names are unique, do not clash
+    with the galleys and have no odd characters; JA reports in its service log if they do.
+
+    :return: the zip, or None when the article has no ESM.
+
+    Raises:
+        FileNotFoundError: if the file of an ESM is not on disk.
+
+    """
+    supplementary_files = list(article.supplementary_files.select_related("file"))
+    if not supplementary_files:
+        return None
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as esms_zip:
+        for supplementary_file in supplementary_files:
+            esm_file = supplementary_file.file
+            esm_path = esm_file.self_article_path()
+            if not esm_path or not Path(esm_path).exists():
+                raise FileNotFoundError(f"File of ESM {esm_file.original_filename} (pk {esm_file.pk}) not found.")
+            esms_zip.write(esm_path, arcname=esm_file.original_filename)
+    return archive.getvalue()
+
+
+PUBLICATION_BUNDLE_LABEL = "Publication bundle"
+"Label of the `core.File` where we keep what we sent to the publisher (specs#3192)."
+
+
+class PublicationBundleError(Exception):
+    """The publication bundle could not be built or attached (specs#3192)."""
+
+    def __init__(self, message: str, service_log: str = ""):
+        super().__init__(message)
+        self.service_log = service_log
+        "The jcomassistant service log, if any, to help understanding what went wrong."
+
+
+def get_publication_bundle_send_function(journal) -> Optional[Callable[[Article, bytes, str], None]]:
+    """
+    Return the function that sends the publication bundle to the journal's publisher, or None.
+
+    A journal with such a function takes the publication-bundle path at publication (and on API regeneration);
+    see ``settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS``.
+    """
+    function_path = settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS.get(journal.code)
+    if function_path is None:
+        return None
+    return import_string(function_path)
+
+
+@dataclasses.dataclass
+class PublicationBundle:
+    """
+    The publication bundle of an article: generate it, attach it, and send it to the publisher (specs#3192).
+
+    A helper composed by `FinishPublication` and by the API regeneration, which run its steps in their own
+    transaction (publication changes the state between generation and sending). Its steps raise; the caller decides
+    what to do, and, after a rollback, calls `discard_written_files()`, since files are written to disk before the
+    transaction commits.
+
+    The answer of jcomassistant is nested (see `generate_iop_zip_galley()` in jcomassistant):
+
+    - the answer: the service log, the per-step logs and the bundle ``<name>.zip``;
+    - the bundle (sent to the publisher as it is): ``<name>info.xml`` and ``<name>ej.zip``;
+    - ``<name>ej.zip``: ``<name>.pdf``, ``<name>.xml``, ``images/`` and the ESMs.
+
+    PDF and XML become the article's galleys. The bundle is stored as a "Publication bundle" file *without* PDF,
+    XML and ESMs, which are already stored elsewhere: so it is incomplete on purpose.
+    """
+
+    workflow: ArticleWorkflow
+    user: Account
+    "Who is publishing; owns the stored bundle and is notified if jcomassistant does not answer."
+
+    request: HttpRequest
+    "Janeway's ``save_galley()`` needs a request object."
+
+    remote_name: str = dataclasses.field(init=False, default="")
+    "File name of the bundle, as chosen by jcomassistant; it is sent under this name."
+
+    bundle: bytes = dataclasses.field(init=False, default=b"")
+    "The full bundle, as it is sent to the publisher."
+
+    written_paths: list[Path] = dataclasses.field(init=False, default_factory=list)
+    "Files written to disk, to be removed if the caller's transaction is rolled back."
+
+    @property
+    def article(self) -> Article:
+        """Shortcut to the workflow's article."""
+        return self.workflow.article
+
+    @staticmethod
+    def get_stored_file(article: Article) -> Optional[JanewayFile]:
+        """
+        Return the stored publication bundle of the article, if any.
+
+        NB: this is the only place where the publication bundle is looked up. `core.File` is Janeway's and has no
+        custom queryset where this filter could live, so it goes here, against the architecture rules (see D5 in
+        docs/superpowers/plans/2026-11-10-iop-publication-bundle.md).
+        """
+        return (
+            JanewayFile.objects.filter(article_id=article.pk, label=PUBLICATION_BUNDLE_LABEL).order_by("-pk").first()
+        )
+
+    def generate_and_attach(self) -> list[Galley]:
+        """
+        Get the bundle from jcomassistant, save PDF and XML as galleys, and store the rest of the bundle.
+
+        Any previous "Publication bundle" is replaced. The galleys are not linked to the article: that's up to the
+        caller, as for `AttachGalleys`.
+
+        :return: the PDF and XML galleys.
+
+        Raises:
+            PublicationBundleError: if anything goes wrong.
+
+        """
+        try:
+            esms_zip = build_esms_zip(self.article)
+            esm_names = self._esm_names(esms_zip)
+            response = JcomAssistantClient(
+                archive_with_files_to_process=self.workflow.publication_galleys_source_file,
+                user=self.user,
+                galleys_to_request=[],
+            ).ask_jcomassistant_for_publication_bundle(esms_zip=esms_zip)
+        except (ValueError, NotImplementedError, FileNotFoundError) as exception:
+            raise PublicationBundleError(
+                f"Publication bundle not generated for {self.article.pk}. {exception}"
+            ) from exception
+
+        answer_dir = unpack_ja_zip(response.content)
+        try:
+            return self._attach(answer_dir, esm_names)
+        except (ValueError, FileNotFoundError, RuntimeError, KeyError, zipfile.BadZipFile) as exception:
+            raise PublicationBundleError(
+                f"Publication bundle not generated for {self.article.pk}. {exception}",
+                service_log=self._read_service_log(answer_dir),
+            ) from exception
+        finally:
+            shutil.rmtree(answer_dir)
+
+    @staticmethod
+    def _esm_names(esms_zip: Optional[bytes]) -> set[str]:
+        """Return the names of the ESMs that we send to jcomassistant."""
+        if esms_zip is None:
+            return set()
+        with ZipFile(BytesIO(esms_zip)) as archive:
+            return set(archive.namelist())
+
+    @staticmethod
+    def _read_service_log(answer_dir: Path) -> str:
+        """Return the content of the service log(s) of the answer, for the operator."""
+        return "\n".join(path.read_text(errors="replace") for path in sorted(answer_dir.glob("galley*.srvc_log")))
+
+    def _attach(self, answer_dir: Path, esm_names: set[str]) -> list[Galley]:
+        """Check the unpacked answer of jcomassistant, save the galleys and store the bundle."""
+        check_ja_service_log(answer_dir)
+
+        bundles = list(answer_dir.glob("*.zip"))
+        if len(bundles) != 1:
+            raise ValueError(f"Expected one bundle in the jcomassistant answer, found {len(bundles)}.")
+        bundle_path = bundles[0]
+        name = bundle_path.stem
+        self.remote_name = bundle_path.name
+        self.bundle = bundle_path.read_bytes()
+
+        ej_name = f"{name}ej.zip"
+        galley_names = (f"{name}.pdf", f"{name}.xml")
+        galleys_dir = answer_dir / "galleys"
+        galleys_dir.mkdir()
+        with ZipFile(BytesIO(self.bundle)) as bundle_zip:
+            ej = bundle_zip.read(ej_name)
+        with ZipFile(BytesIO(ej)) as ej_zip:
+            for galley_name in galley_names:
+                # Extract them alone, by name: ESMs (at the same level) may be PDF or XML files too
+                (galleys_dir / galley_name).write_bytes(ej_zip.read(galley_name))
+
+        saver = JAGalleySaver(article=self.article, request=self.request, unpack_dir=galleys_dir, public_galley=True)
+        galleys = []
+        for galley_format in ("pdf", "xml"):
+            galley = saver.save(galley_format)
+            self.written_paths.append(Path(galley.file.self_article_path()))
+            galleys.append(galley)
+
+        self._store(self._strip(ej_name, drop=set(galley_names) | esm_names))
+        self.workflow.production_flag_galleys_ok = ArticleWorkflow.GalleysStatus.TEST_SUCCEEDED
+        self.workflow.save(update_fields=["production_flag_galleys_ok"])
+        return galleys
+
+    def _strip(self, ej_name: str, drop: set[str]) -> bytes:
+        """Return a copy of the bundle whose ``ej`` zip lacks the given files."""
+        stripped = BytesIO()
+        with ZipFile(BytesIO(self.bundle)) as bundle_zip, ZipFile(stripped, "w", zipfile.ZIP_DEFLATED) as new_bundle:
+            for item in bundle_zip.infolist():
+                content = bundle_zip.read(item)
+                if item.filename == ej_name:
+                    content = self._zip_without(content, drop)
+                new_bundle.writestr(item, content)
+        return stripped.getvalue()
+
+    @staticmethod
+    def _zip_without(archive: bytes, drop: set[str]) -> bytes:
+        """Return a copy of the given zip without the given files."""
+        result = BytesIO()
+        with ZipFile(BytesIO(archive)) as source, ZipFile(result, "w", zipfile.ZIP_DEFLATED) as target:
+            for item in source.infolist():
+                if item.filename not in drop:
+                    target.writestr(item, source.read(item))
+        return result.getvalue()
+
+    def _store(self, stripped_bundle: bytes) -> JanewayFile:
+        """Store the stripped bundle as the article's "Publication bundle", replacing the previous one."""
+        previous = self.get_stored_file(self.article)
+        stored = save_file_to_article(
+            File(BytesIO(stripped_bundle), name=self.remote_name),
+            self.article,
+            self.user,
+            label=PUBLICATION_BUNDLE_LABEL,
+            description="What was sent to the publisher, without PDF, XML and ESMs (stored elsewhere)",
+        )
+        self.written_paths.append(Path(stored.self_article_path()))
+        if previous is not None:
+            previous_path = previous.self_article_path()
+            # A queryset delete does not go through `core.File.delete()`, which would unlink the file right away:
+            # unlink it only once the caller's transaction is committed, so that a rollback finds it still there.
+            JanewayFile.objects.filter(pk=previous.pk).delete()
+            if previous_path:
+                transaction.on_commit(lambda: Path(previous_path).unlink(missing_ok=True))
+        return stored
+
+    def send_to_publisher(self):
+        """
+        Send the full bundle to the journal's publisher.
+
+        Raises:
+            SFTPSendError: if the delivery fails.
+
+        """
+        send_function = get_publication_bundle_send_function(self.article.journal)
+        send_function(self.article, self.bundle, self.remote_name)
+
+    def log_delivery(self):
+        """Tell the EO that the bundle has been sent: information, not a task, so already read (#298)."""
+        context = {"article": self.article, "bundle_name": self.remote_name}
+        journal = self.article.journal
+        message_subject = render_template(
+            get_setting(
+                setting_group_name="wjs_review",
+                setting_name="publication_bundle_sent_to_publisher_subject",
+                journal=journal,
+            ).processed_value,
+            context,
+        )
+        message_body = render_template(
+            get_setting(
+                setting_group_name="wjs_review",
+                setting_name="publication_bundle_sent_to_publisher_body",
+                journal=journal,
+            ).processed_value,
+            context,
+        )
+        communication_utils.log_operation(
+            article=self.article,
+            message_subject=message_subject,
+            message_body=message_body,
+            actor=None,
+            recipients=[get_eo_user(self.article)],
+            verbosity=Message.MessageVerbosity.FULL,
+            flag_as_read_by_eo=True,
+        )
+
+    def discard_written_files(self):
+        """Remove the files written by `generate_and_attach()`: call it after the caller's transaction rolled back."""
+        for path in self.written_paths:
+            path.unlink(missing_ok=True)
+        self.written_paths = []
 
 
 @dataclasses.dataclass
@@ -2357,6 +2713,10 @@ class FinishPublication:
     - generate the galleys
     - bump the state/stage
     - notify who needs to be notified.
+
+    Journals with a publication-bundle send function (``settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS``)
+    get their galleys out of the publication bundle instead (see `PublicationBundle`), and the bundle is sent to the
+    publisher after the state change: if that fails, the whole publication is rolled back (specs#3192).
     """
 
     workflow: ArticleWorkflow
@@ -2364,10 +2724,18 @@ class FinishPublication:
     request: HttpRequest  # we'll end-up calling Janeway's save_galley_image(), that needs a request obj
 
     expected_galleys: list[str] = dataclasses.field(init=False)
-    "The galleys that should be generated for this journal"
+    "The galleys that should be generated for this journal (not used on the publication-bundle path)"
+
+    publication_bundle: Optional[PublicationBundle] = dataclasses.field(init=False)
+    "Set only for journals that send a publication bundle to their publisher"
 
     def __post_init__(self):
         """Find out what are the galleys that we should expect to find in the JA response."""
+        if get_publication_bundle_send_function(self.workflow.article.journal) is not None:
+            self.publication_bundle = PublicationBundle(workflow=self.workflow, user=self.user, request=self.request)
+            self.expected_galleys = []
+            return
+        self.publication_bundle = None
         self.expected_galleys = get_setting(
             setting_group_name="wjs_review",
             setting_name="expected_galleys",
@@ -2394,6 +2762,18 @@ class FinishPublication:
     # TODO: refactor with TypesetterTestsGalleyGeneration methods
     # here I've changed some variables names and the mail message
     def generate_final_galleys(self):
+        """
+        Generate the final galleys and attach them to the article; return whether it worked.
+
+        Raises:
+            PublicationBundleError: on the publication-bundle path, if the bundle could not be generated.
+
+        """
+        if self.publication_bundle is not None:
+            galleys = self.publication_bundle.generate_and_attach()
+            self.workflow.article.galley_set.set(galleys)
+            return True
+
         response = self._jcom_assistant_client()
         galleys_created = AttachGalleys(
             archive_with_galleys=response.content,
@@ -2505,14 +2885,61 @@ Please retry and contact assistance is the problem persists.
         )
         return message
 
+    def _handle_publication_bundle_failure(self, exception: Exception):
+        """
+        Clean up after a failed publication-bundle path, and tell the operator.
+
+        Called after the transaction has been rolled back: galleys, stored bundle and state change are gone, but the
+        files written to disk are not, and our in-memory workflow still has the state it reached.
+        """
+        self.publication_bundle.discard_written_files()
+        self.workflow.refresh_from_db()
+        self.workflow.article.refresh_from_db()
+        if isinstance(exception, PublicationBundleError):
+            self.workflow.production_flag_galleys_ok = ArticleWorkflow.GalleysStatus.TEST_FAILED
+            self.workflow.save(update_fields=["production_flag_galleys_ok"])
+            message_subject = "Final galley generation failed"
+            what_happened = "The publication bundle could not be generated."
+            service_log = exception.service_log
+        else:
+            message_subject = "Publication failed: bundle not delivered to the publisher"
+            what_happened = "The publication bundle could not be sent to the publisher: the paper was not published."
+            service_log = ""
+        logger.error(f"Publication of {self.workflow.article.pk} failed: {exception}")
+        communication_utils.notify_async_event(
+            message_subject=message_subject,
+            message_body=f"""{what_happened}
+
+The paper is still "publication in progress": please retry, and contact assistance if the problem persists.
+<pre>
+{exception}
+</pre>
+<pre>
+{service_log}
+</pre>
+
+{self.workflow.url}
+""",
+            recipients=[self.request.user],
+            article=self.workflow.article,
+        )
+
     def run(self):
-        with transaction.atomic():
-            green_light, reason = self.check_conditions()
-            if not green_light:
-                raise ValueError(f"Final falley generation cannot be started. {reason}")
-            if self.generate_final_galleys():
-                self.update_state()
-                self._log_operation(self._get_context())
+        try:
+            with transaction.atomic():
+                green_light, reason = self.check_conditions()
+                if not green_light:
+                    raise ValueError(f"Final falley generation cannot be started. {reason}")
+                if self.generate_final_galleys():
+                    self.update_state()
+                    if self.publication_bundle is not None:
+                        # Next-to-last: anything that fails from here on rolls back the publication, and a retry
+                        # sends the bundle again, which is accepted (specs#3192).
+                        self.publication_bundle.send_to_publisher()
+                        self.publication_bundle.log_delivery()
+                    self._log_operation(self._get_context())
+        except (PublicationBundleError, SFTPSendError) as exception:
+            self._handle_publication_bundle_failure(exception)
         return self.workflow
 
 

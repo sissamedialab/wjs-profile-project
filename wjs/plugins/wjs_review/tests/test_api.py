@@ -10,8 +10,9 @@ from unittest import mock
 import pytest
 import requests
 from core.models import File, Galley
+from django.conf import settings
 from django.core.cache import cache as django_cache
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
 from django.test import override_settings
 from django.test.client import Client
 from django.urls import reverse
@@ -32,9 +33,20 @@ from typesetting.models import TypesettingAssignment, TypesettingRound
 
 from wjs.jcom_profile.models import JCOMProfile
 
-from ..logic__production import BeginPublication, FinishPublication
-from ..models import ArticleWorkflow
-from .test_helpers import ThreadedHTTPServer
+from ..logic__production import (
+    PUBLICATION_BUNDLE_LABEL,
+    BeginPublication,
+    FinishPublication,
+    JcomAssistantClient,
+    PublicationBundle,
+)
+from ..metadata_export.sftp import SFTPSendError
+from ..models import ArticleWorkflow, Message
+from .test_helpers import (
+    MOCK_BUNDLE_NAME,
+    ThreadedHTTPServer,
+    create_mock_publication_bundle_zip,
+)
 
 
 def _api_request_log_line(caplog) -> str:
@@ -1212,6 +1224,105 @@ def test_api_article_zip_put_keeps_a_galley_that_is_still_in_use(
     assert in_use_path.exists(), "but its file is still there"
     # the others, referred to by nothing, are gone
     assert not Galley.objects.filter(pk__in=[galley.pk for galley in rest]).exists()
+
+
+BUNDLE_SENDER = "plugins.wjs_review.metadata_export.publishers.send_publication_bundle_to_iop"
+
+
+def _article_files(article: Article) -> set[str]:
+    """Return the names of the files in the article's folder."""
+    folder = Path(settings.BASE_DIR) / "files" / "articles" / str(article.pk)
+    return {path.name for path in folder.rglob("*") if path.is_file()} if folder.exists() else set()
+
+
+def _put_zip_with_bundle(
+    client: Client,
+    article: Article,
+    send_side_effect: Exception = None,
+) -> tuple[HttpResponse, mock.MagicMock, set[str]]:
+    """
+    PUT new sources onto an article of a journal with a publication-bundle sender (specs#3192).
+
+    JA answers a good bundle and the sender is mocked.
+
+    :return: the response, the mocked sender, and the article's files right before the bundle is generated.
+    """
+    article.supplementary_files.clear()  # the fixture's ESMs have no file on disk
+    answer = requests.models.Response()
+    answer.status_code = 200
+    answer._content = create_mock_publication_bundle_zip()
+    files_before = set()
+    original_generate = PublicationBundle.generate_and_attach
+
+    def remember_files(*args, **kwargs):
+        files_before.update(_article_files(article))
+        return original_generate(*args, **kwargs)
+
+    with (
+        override_settings(WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS={article.journal.code: BUNDLE_SENDER}),
+        mock.patch(BUNDLE_SENDER, side_effect=send_side_effect) as mocked_send,
+        mock.patch.object(PublicationBundle, "generate_and_attach", autospec=True, side_effect=remember_files),
+        mock.patch.object(JcomAssistantClient, "ask_jcomassistant_for_publication_bundle", return_value=answer),
+    ):
+        response = _put_zip(client, article, _sources_zip(article))
+    return response, mocked_send, files_before
+
+
+@pytest.mark.django_db
+def test_api_article_zip_put_regenerates_and_sends_the_publication_bundle(
+    client: Client,
+    published_article: Article,
+    eo_user: JCOMProfile,
+    django_capture_on_commit_callbacks,
+):
+    """A correction replaces galleys and stored bundle, and sends the new bundle (specs#3192)."""
+    article = published_article
+    Token.objects.create(user=eo_user.janeway_account, key="GOODTOKEN")
+    galleys_before = set(article.galley_set.values_list("pk", flat=True))
+
+    with django_capture_on_commit_callbacks(execute=True):
+        response, mocked_send, _ = _put_zip_with_bundle(client, article)
+
+    assert response.status_code == 200, response.content
+    assert sorted(article.galley_set.values_list("label", flat=True)) == ["PDF", "XML"], "Bundle galleys expected"
+    assert not Galley.objects.filter(pk__in=galleys_before).exists(), "The replaced galleys should be deleted"
+    assert File.objects.filter(article_id=article.pk, label=PUBLICATION_BUNDLE_LABEL).count() == 1, "One bundle"
+    mocked_send.assert_called_once()
+    assert mocked_send.call_args.args[2] == f"{MOCK_BUNDLE_NAME}.zip", "The bundle is sent under JA's name"
+    delivery = Message.objects.filter(object_id=article.pk, subject__startswith="Publication bundle sent")
+    assert delivery.count() == 1 and delivery.get().read_by_eo, "The EO is told, with an already-read message"
+
+
+@pytest.mark.django_db
+def test_api_article_zip_put_rolls_back_when_the_bundle_is_not_delivered(
+    client: Client,
+    published_article: Article,
+    eo_user: JCOMProfile,
+):
+    """A failed send rolls the correction back: sources, galleys and bundle stay as they were (specs#3192)."""
+    article = published_article
+    workflow = article.articleworkflow
+    Token.objects.create(user=eo_user.janeway_account, key="GOODTOKEN")
+    galleys_before = set(article.galley_set.values_list("pk", flat=True))
+    uuid_before = workflow.publication_galleys_source_file.uuid_filename
+
+    response, mocked_send, files_before = _put_zip_with_bundle(
+        client, article, send_side_effect=SFTPSendError("connection refused")
+    )
+
+    mocked_send.assert_called_once()
+    assert response.status_code == 502, response.content
+    error = json.loads(response.content)["error"]
+    assert error["code"] == "GALLEY_GENERATION_FAILED", error
+    assert "connection refused" in error["message"], error
+    workflow.refresh_from_db()
+    assert workflow.publication_galleys_source_file.uuid_filename == uuid_before, "Sources must be unchanged"
+    assert set(article.galley_set.values_list("pk", flat=True)) == galleys_before, "Galleys must be unchanged"
+    assert not File.objects.filter(article_id=article.pk, label=PUBLICATION_BUNDLE_LABEL).exists(), "No bundle"
+    assert _article_files(article) == files_before, "Files written for the bundle should be removed"
+    assert not Message.objects.filter(
+        object_id=article.pk, subject__startswith="Publication bundle sent"
+    ).exists(), "No delivery message for a bundle that was not delivered"
 
 
 @pytest.mark.django_db

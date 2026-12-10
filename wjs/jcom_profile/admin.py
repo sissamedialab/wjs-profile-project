@@ -14,6 +14,7 @@ from submission.models import Keyword
 from .models import (
     Correspondence,
     JCOMProfile,
+    JournalExtension,
     Recipient,
     StaffKeyword,
     StaffWorkloadParameters,
@@ -70,6 +71,13 @@ class CorrespondenceAdmin(admin.ModelAdmin):
 
     list_filter = ("source",)
     search_fields = ["account__last_name", "email", "account__email"]
+
+
+@admin.register(JournalExtension)
+class JournalExtensionAdmin(admin.ModelAdmin):
+    """Admin for the additional WJS information about a journal."""
+
+    list_display = ["journal", "accepted_papers_digest_last_sent"]
 
 
 @admin.register(StaffWorkloadParameters)

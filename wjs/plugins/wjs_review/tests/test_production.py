@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import logging
@@ -13,12 +14,16 @@ from unittest import mock
 import html2text
 import pytest
 import requests
+from core import files as core_files
+from core.models import File as JanewayFile
+from core.models import SupplementaryFile
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.messages import get_messages
 from django.core import mail
 from django.core.exceptions import ValidationError
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.db.models import QuerySet
 from django.http import HttpRequest
@@ -39,21 +44,29 @@ from typesetting.models import GalleyProofing, TypesettingAssignment
 from utils import setting_handler
 
 from wjs.jcom_profile import article_links, constants
+from wjs.jcom_profile.import_utils import decide_galley_label
 from wjs.jcom_profile.models import JCOMProfile
 from wjs.jcom_profile.tests.conftest import _journal_factory
 from wjs.jcom_profile.utils import get_eo_user, render_template_from_setting
 
 from ..events.handlers import send_notification_when_article_is_published
 from ..logic__production import (
+    PUBLICATION_BUNDLE_LABEL,
     AttachGalleys,
     BeginPublication,
     FinishPublication,
     HandleDownloadRevisionFiles,
+    JAGalleySaver,
+    JcomAssistantClient,
     MissingIssueError,
+    PublicationBundle,
+    PublicationBundleError,
     SendProductionXMLToPublisher,
     SimulatePublicationIdentifiers,
     TypesettedFilesUpload,
     TypesetterTestsGalleyGeneration,
+    build_esms_zip,
+    check_ja_service_log,
 )
 from ..models import (
     ArticleWorkflow,
@@ -73,7 +86,12 @@ from .conftest import (
     _ready_for_typesetter_article,
     _stage_proofing_article,
 )
-from .test_helpers import ThreadedHTTPServer, create_mock_zip
+from .test_helpers import (
+    MOCK_BUNDLE_NAME,
+    ThreadedHTTPServer,
+    create_mock_publication_bundle_zip,
+    create_mock_zip,
+)
 
 Account = get_user_model()
 
@@ -754,7 +772,7 @@ def test_mangle_images(
       thus we mock the part that gives the input (galley.file.get_file())
     - writes its output into a file among the article files,
       thus we mock the part that gives the output file path (galley.file.self_article_path())
-    - uses AttachGalleys.store_galleyimage() to save the image files themselves,
+    - uses JAGalleySaver.store_galleyimage() to save the image files themselves,
       thus we mock that part too
     """
     mocked_galley = mock.MagicMock()
@@ -763,15 +781,13 @@ def test_mangle_images(
     out_path = tmp_path / "galley.html"
     mocked_galley.file.self_article_path.return_value = out_path
 
-    service = AttachGalleys(
-        archive_with_galleys=b"",
+    service = JAGalleySaver(
         article=None,
         request=None,
-        expected_galleys=[],
+        unpack_dir=tmp_path,
     )
-    service.path = tmp_path
 
-    # Weak spot: AttachGalleys.store_galleyimage() receives a Path,
+    # Weak spot: JAGalleySaver.store_galleyimage() receives a Path,
     # from which it takes the "name" (as in Path.name);
     # that "name" is then used as label for the galley-image
     # and as original filename for the associated file object,
@@ -786,7 +802,7 @@ def test_mangle_images(
 
     # store_galleyimage() was called with the resolved image path and the galley;
     # here we test that mangle_images() does not alter the value of the src attribute
-    expected_img_path = service.path / src_value
+    expected_img_path = service.unpack_dir / src_value
     mock_store.assert_called_once_with(expected_img_path, mocked_galley)
 
     # the rewritten HTML contains the new src
@@ -1167,6 +1183,526 @@ def test_galley_generation_succeeds_without_touching_other_fields(
     assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_SUCCEEDED, "Galleys should be ok"
     assert assignment.galleys_created.exists(), "Galleys should have been attached"
     assert [m.subject for m in mail.outbox] == ["Galleys are ready"], "Expected the success mail"
+
+
+@pytest.mark.parametrize(
+    "logs,expected_error",
+    (
+        ({}, "No service log"),
+        ({"galley-a.srvc_log": "DEBUG ok\n", "galley-b.srvc_log": "DEBUG ok\n"}, "Found 2 service logs"),
+        ({"galleys-output.srvc_log": "INFO ok\nERROR From: something broke\n"}, "Errors found"),
+        ({"galleys-output.srvc_log": "INFO ok\nCRITICAL From: something broke\n"}, "Errors found"),
+    ),
+)
+def test_check_ja_service_log_refuses(tmp_path: Path, logs: dict[str, str], expected_error: str):
+    """A JA response is refused when its service log is missing, duplicated or reports an error (specs#3192)."""
+    (tmp_path / "galley-x.pdf").write_bytes(b"%PDF")
+    for name, content in logs.items():
+        (tmp_path / name).write_text(content)
+
+    with pytest.raises(ValueError, match=expected_error):
+        check_ja_service_log(tmp_path)
+
+
+def test_check_ja_service_log_accepts_clean_log(tmp_path: Path):
+    """A single service log without errors or criticals is accepted, warnings included."""
+    (tmp_path / "galleys-output.srvc_log").write_text("DEBUG From: a\nINFO From: b\nWARNING From: c\n")
+
+    check_ja_service_log(tmp_path)
+
+
+@pytest.mark.django_db
+def test_attach_galleys_fails_without_service_log(
+    assigned_to_typesetter_article: Article,
+    fake_request: HttpRequest,
+):
+    """A JA response without its service log is a galley generation failure, for every journal (specs#3192)."""
+    article = assigned_to_typesetter_article
+    here = Path(__file__).parent / "files"
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zip_file:
+        zip_file.write(here / "galley-x.pdf", arcname="galley-x.pdf")
+
+    mail.outbox = []
+    AttachGalleys(
+        archive_with_galleys=archive.getvalue(),
+        article=article,
+        request=fake_request,
+        expected_galleys=["pdf"],
+    ).run()
+
+    workflow = ArticleWorkflow.objects.get(pk=article.articleworkflow.pk)
+    assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_FAILED, "Failure not recorded"
+    assert [m.subject for m in mail.outbox] == ["Galleys generation error"], "Expected only the error mail"
+    assert "No service log" in mail.outbox[0].body, "The reason should be reported"
+
+
+@pytest.mark.parametrize(
+    "file_name,file_mimetype,expected",
+    (
+        ("galley_eng.xml", "application/xml", ("XML", None)),
+        ("galley_eng.pdf", "application/pdf+zip", ("PDF", None)),
+        ("galley_por_translation.xml", "application/xml", ("XML (por)", "por")),
+    ),
+)
+def test_decide_galley_label(file_name: str, file_mimetype: str, expected: tuple[str, Optional[str]]):
+    """XML galleys get their own label, translations included (specs#3192)."""
+    assert decide_galley_label(file_name=file_name, file_mimetype=file_mimetype) == expected, "Wrong galley label"
+
+
+@pytest.mark.django_db
+def test_attach_galleys_saves_pdf_and_xml(
+    assigned_to_typesetter_article: Article,
+    fake_request: HttpRequest,
+):
+    """IOP journals expect PDF and XML galleys during production (specs#3192)."""
+    article = assigned_to_typesetter_article
+    here = Path(__file__).parent / "files"
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zip_file:
+        for name in ("galley-x.pdf", "galley-x.xml", "galley-x.srvc_log"):
+            zip_file.write(here / name, arcname=name)
+
+    mail.outbox = []
+    galleys = AttachGalleys(
+        archive_with_galleys=archive.getvalue(),
+        article=article,
+        request=fake_request,
+        expected_galleys=["pdf", "xml"],
+    ).run()
+
+    workflow = ArticleWorkflow.objects.get(pk=article.articleworkflow.pk)
+    assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_SUCCEEDED, "Galleys should be ok"
+    assert sorted(galley.label for galley in galleys) == ["PDF", "XML"], "Expected a PDF and an XML galley"
+    xml_galley = next(galley for galley in galleys if galley.label == "XML")
+    assert xml_galley.file.original_filename == "galley-x.xml", "The XML galley should be the file from JA"
+    assert [m.subject for m in mail.outbox] == ["Galleys are ready"], "Expected the success mail"
+
+
+def _add_esm(article: Article, file_name: str, content: bytes) -> SupplementaryFile:
+    """Add an ESM (supplementary file) to the article, stored on disk as the typesetter's upload does."""
+    file_obj = core_files.save_file_to_article(
+        SimpleUploadedFile(file_name, content),
+        article,
+        article.correspondence_author,
+        label=file_name,
+    )
+    supplementary_file = SupplementaryFile.objects.create(file=file_obj)
+    article.supplementary_files.add(supplementary_file)
+    return supplementary_file
+
+
+@pytest.mark.django_db
+def test_build_esms_zip(assigned_to_typesetter_article: Article):
+    """Every ESM goes into the zip for JA, named by its original file name (specs#3192)."""
+    article = assigned_to_typesetter_article
+    # The fixture's ESMs have no file on disk
+    article.supplementary_files.clear()
+    assert build_esms_zip(article) is None, "No ESM, no zip: the request to JA goes without it"
+
+    _add_esm(article, "esm-1.pdf", b"first")
+    _add_esm(article, "data set.csv", b"second")
+
+    with zipfile.ZipFile(io.BytesIO(build_esms_zip(article))) as esms_zip:
+        contents = {name: esms_zip.read(name) for name in esms_zip.namelist()}
+    assert contents == {"esm-1.pdf": b"first", "data set.csv": b"second"}, "Wrong ESMs in the zip"
+
+
+@pytest.mark.django_db
+def test_build_esms_zip_refuses_an_esm_without_its_file(assigned_to_typesetter_article: Article):
+    """An ESM whose file is missing from disk stops the bundle, with a clear error."""
+    article = assigned_to_typesetter_article
+    article.supplementary_files.clear()
+    supplementary_file = _add_esm(article, "esm-1.pdf", b"first")
+    Path(supplementary_file.file.self_article_path()).unlink()
+
+    with pytest.raises(FileNotFoundError, match="esm-1.pdf"):
+        build_esms_zip(article)
+
+
+def _publication_sources(article: Article) -> JanewayFile:
+    """Store a sources archive for the article, as BeginPublication does."""
+    return core_files.save_file_to_article(
+        SimpleUploadedFile(f"{article.journal.code}_{article.pk}.zip", b"PK-sources", content_type="application/zip"),
+        article,
+        article.correspondence_author,
+        label="Final sources",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("esms_zip", (b"PK-esms", None))
+def test_ask_jcomassistant_for_publication_bundle(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+    esms_zip: Optional[bytes],
+):
+    """The sources and the optional ESMs are posted to JA's iop_bundle endpoint as zip files (specs#3192)."""
+    sources = _publication_sources(assigned_to_typesetter_article)
+    response = requests.models.Response()
+    response.status_code = 200
+    response._content = b"PK-answer"
+
+    with (
+        override_settings(JCOMASSISTANT_URL="http://ja.test/api/v2/"),
+        mock.patch.object(requests, "post", return_value=response) as mocked_post,
+    ):
+        answer = JcomAssistantClient(
+            archive_with_files_to_process=sources,
+            user=eo_user,
+            galleys_to_request=[],
+        ).ask_jcomassistant_for_publication_bundle(esms_zip=esms_zip)
+
+    assert answer is response, "The JA answer should be returned"
+    kwargs = mocked_post.call_args.kwargs
+    assert kwargs["url"] == "http://ja.test/api/v2/iop_bundle", "Wrong JA endpoint"
+    files = kwargs["files"]
+    assert files["file"][0].endswith(".zip") and files["file"][2] == "application/zip", "Sources must be a zip"
+    if esms_zip is None:
+        assert "esms" not in files, "No ESM: the esms field must be left out"
+    else:
+        assert files["esms"] == ("esms.zip", esms_zip, "application/zip"), "ESMs must be a zip"
+
+
+@pytest.mark.django_db
+def test_ask_jcomassistant_for_publication_bundle_refuses_non_200(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+):
+    """A JA error is reported to the operator and raised, as for galleys."""
+    sources = _publication_sources(assigned_to_typesetter_article)
+    response = requests.models.Response()
+    response.status_code = 500
+    response._content = b"Internal Server Error"
+
+    mail.outbox = []
+    with mock.patch.object(requests, "post", return_value=response):
+        with pytest.raises(ValueError, match="500"):
+            JcomAssistantClient(
+                archive_with_files_to_process=sources,
+                user=eo_user,
+                galleys_to_request=[],
+            ).ask_jcomassistant_for_publication_bundle(esms_zip=None)
+
+    assert [m.subject for m in mail.outbox] == ["Unexpected status code from jcomassistant"], "Expected the error mail"
+
+
+def _bundle_response(content: bytes) -> requests.Response:
+    """Return a JA answer with the given content."""
+    response = requests.models.Response()
+    response.status_code = 200
+    response._content = content
+    return response
+
+
+def _zip_names(archive: bytes) -> list[str]:
+    """Return the sorted names in the given zip."""
+    with zipfile.ZipFile(io.BytesIO(archive)) as zip_file:
+        return sorted(zip_file.namelist())
+
+
+def _publication_bundle(article: Article, user: Account, request: HttpRequest) -> PublicationBundle:
+    """Prepare the article as BeginPublication does and return its PublicationBundle."""
+    article.supplementary_files.clear()  # the fixture's ESMs have no file on disk
+    workflow = article.articleworkflow
+    workflow.publication_galleys_source_file = _publication_sources(article)
+    workflow.save()
+    return PublicationBundle(workflow=workflow, user=user, request=request)
+
+
+@pytest.mark.django_db
+def test_publication_bundle_generate_and_attach(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+):
+    """PDF and XML become galleys, the rest of the bundle is stored without them and without ESMs (specs#3192)."""
+    article = assigned_to_typesetter_article
+    bundle = _publication_bundle(article, eo_user, fake_request)
+    _add_esm(article, "esm-1.pdf", b"first")
+    answer = create_mock_publication_bundle_zip(esms={"esm-1.pdf": b"first"})
+
+    with mock.patch.object(
+        JcomAssistantClient, "ask_jcomassistant_for_publication_bundle", return_value=_bundle_response(answer)
+    ) as mocked_ja:
+        galleys = bundle.generate_and_attach()
+
+    assert _zip_names(mocked_ja.call_args.kwargs["esms_zip"]) == ["esm-1.pdf"], "The ESMs should be sent to JA"
+
+    assert sorted(galley.label for galley in galleys) == ["PDF", "XML"], "Expected a PDF and an XML galley"
+    assert all(galley.public for galley in galleys), "Publication galleys are public"
+    pdf_galley = next(galley for galley in galleys if galley.label == "PDF")
+    assert pdf_galley.file.original_filename == f"{MOCK_BUNDLE_NAME}.pdf", "The PDF galley is the bundle's, not an ESM"
+
+    assert bundle.remote_name == f"{MOCK_BUNDLE_NAME}.zip", "The bundle is sent under the name chosen by JA"
+    assert _zip_names(bundle.bundle) == [f"{MOCK_BUNDLE_NAME}ej.zip", f"{MOCK_BUNDLE_NAME}info.xml"], "Full bundle"
+    with zipfile.ZipFile(io.BytesIO(bundle.bundle)) as full:
+        full_ej = _zip_names(full.read(f"{MOCK_BUNDLE_NAME}ej.zip"))
+    assert full_ej == [
+        "esm-1.pdf",
+        "images/",
+        "images/cc-by.png",
+        f"{MOCK_BUNDLE_NAME}.pdf",
+        f"{MOCK_BUNDLE_NAME}.xml",
+    ], "The bundle to send must be complete"
+
+    stored = PublicationBundle.get_stored_file(article)
+    assert stored is not None, "The bundle should be stored"
+    stored_bytes = Path(stored.self_article_path()).read_bytes()
+    with zipfile.ZipFile(io.BytesIO(stored_bytes)) as stored_zip:
+        assert sorted(stored_zip.namelist()) == [f"{MOCK_BUNDLE_NAME}ej.zip", f"{MOCK_BUNDLE_NAME}info.xml"]
+        stored_ej = _zip_names(stored_zip.read(f"{MOCK_BUNDLE_NAME}ej.zip"))
+    assert stored_ej == ["images/", "images/cc-by.png"], "PDF, XML and ESMs must not be stored twice"
+
+    workflow = ArticleWorkflow.objects.get(pk=article.articleworkflow.pk)
+    assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_SUCCEEDED, "Galleys should be ok"
+    assert set(bundle.written_paths) == {Path(galley.file.self_article_path()) for galley in galleys} | {
+        Path(stored.self_article_path())
+    }, "Every file written must be tracked"
+
+
+@pytest.mark.django_db
+def test_publication_bundle_replaces_the_stored_bundle(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+    django_capture_on_commit_callbacks,
+):
+    """A new bundle replaces the stored one, file included, once the transaction commits."""
+    article = assigned_to_typesetter_article
+    answer = _bundle_response(create_mock_publication_bundle_zip())
+    with mock.patch.object(JcomAssistantClient, "ask_jcomassistant_for_publication_bundle", return_value=answer):
+        _publication_bundle(article, eo_user, fake_request).generate_and_attach()
+        first = PublicationBundle.get_stored_file(article)
+        first_path = Path(first.self_article_path())
+        with django_capture_on_commit_callbacks(execute=True):
+            _publication_bundle(article, eo_user, fake_request).generate_and_attach()
+
+    assert JanewayFile.objects.filter(article_id=article.pk, label=PUBLICATION_BUNDLE_LABEL).count() == 1, "One only"
+    assert PublicationBundle.get_stored_file(article).pk != first.pk, "The new bundle should be the stored one"
+    assert not first_path.exists(), "The previous bundle file should be removed"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "answer_kwargs,expected_error",
+    (
+        ({"with_bundle": False}, "Expected one bundle"),
+        ({"service_log": None}, "No service log"),
+        ({"service_log": "INFO ok\nERROR From: no pdf for you\n"}, "Errors found"),
+    ),
+)
+def test_publication_bundle_refuses_a_bad_answer(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+    answer_kwargs: dict,
+    expected_error: str,
+):
+    """A JA answer without bundle or with a missing/failing service log stops the publication (specs#3192)."""
+    article = assigned_to_typesetter_article
+    bundle = _publication_bundle(article, eo_user, fake_request)
+    answer = _bundle_response(create_mock_publication_bundle_zip(**answer_kwargs))
+
+    with mock.patch.object(JcomAssistantClient, "ask_jcomassistant_for_publication_bundle", return_value=answer):
+        with pytest.raises(PublicationBundleError, match=expected_error) as exc_info:
+            bundle.generate_and_attach()
+
+    assert (answer_kwargs.get("service_log") or "") in exc_info.value.service_log, "The log is kept for the operator"
+    assert PublicationBundle.get_stored_file(article) is None, "Nothing should be stored"
+    assert bundle.written_paths == [], "Nothing should be written"
+
+
+@pytest.mark.django_db
+def test_publication_bundle_reports_ja_errors(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+):
+    """JA not answering is a PublicationBundleError too."""
+    bundle = _publication_bundle(assigned_to_typesetter_article, eo_user, fake_request)
+
+    with mock.patch.object(
+        JcomAssistantClient, "ask_jcomassistant_for_publication_bundle", side_effect=ValueError("Unexpected 500")
+    ):
+        with pytest.raises(PublicationBundleError, match="Unexpected 500"):
+            bundle.generate_and_attach()
+
+
+@pytest.mark.django_db
+def test_publication_bundle_send_and_discard(
+    assigned_to_typesetter_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+    tmp_path: Path,
+):
+    """The full bundle is sent under JA's name; written files can be discarded after a rollback."""
+    article = assigned_to_typesetter_article
+    bundle = _publication_bundle(article, eo_user, fake_request)
+    bundle.remote_name = "jcap_2026_11_001.zip"
+    bundle.bundle = b"PK-full-bundle"
+    written = tmp_path / "written.pdf"
+    written.write_bytes(b"%PDF")
+    bundle.written_paths = [written]
+
+    with (
+        mock.patch("plugins.wjs_review.metadata_export.publishers.send_publication_bundle_to_iop") as mocked_send,
+        override_settings(
+            WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS={
+                article.journal.code: "plugins.wjs_review.metadata_export.publishers.send_publication_bundle_to_iop"
+            }
+        ),
+    ):
+        bundle.send_to_publisher()
+    mocked_send.assert_called_once_with(article, b"PK-full-bundle", "jcap_2026_11_001.zip")
+
+    bundle.discard_written_files()
+    assert not written.exists(), "Written files should be removed"
+    assert bundle.written_paths == [], "Nothing left to discard"
+
+
+BUNDLE_SENDER = "plugins.wjs_review.metadata_export.publishers.send_publication_bundle_to_iop"
+BUNDLE_DELIVERED_SUBJECT = "Publication bundle sent to the publisher"
+
+
+def _article_files(article: Article) -> set[str]:
+    """Return the names of the files in the article's folder."""
+    folder = Path(settings.BASE_DIR) / "files" / "articles" / str(article.pk)
+    return {path.name for path in folder.rglob("*") if path.is_file()} if folder.exists() else set()
+
+
+def _publish_with_bundle(
+    article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+    ja_answer: Optional[bytes] = None,
+    send_side_effect: Optional[Exception] = None,
+) -> tuple[mock.MagicMock, set[str]]:
+    """
+    Publish the article as a journal with a publication-bundle sender (specs#3192).
+
+    BeginPublication runs FinishPublication itself (django-q is sync in tests). JA answers `ja_answer` (by default a
+    good bundle; note that the article fixtures mock `requests.post` anyway); the sender is mocked.
+
+    :return: the mocked sender, and the article's files right before FinishPublication.
+    """
+    article.supplementary_files.clear()  # the fixture's ESMs have no file on disk
+    files_before = set()
+
+    def remember_files(*args, **kwargs):
+        files_before.update(_article_files(article))
+        return original_generate(*args, **kwargs)
+
+    original_generate = PublicationBundle.generate_and_attach
+    patches = [
+        override_settings(WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS={article.journal.code: BUNDLE_SENDER}),
+        mock.patch(BUNDLE_SENDER, side_effect=send_side_effect),
+        mock.patch.object(PublicationBundle, "generate_and_attach", autospec=True, side_effect=remember_files),
+        mock.patch.object(
+            JcomAssistantClient,
+            "ask_jcomassistant_for_publication_bundle",
+            return_value=_bundle_response(ja_answer or create_mock_publication_bundle_zip()),
+        ),
+    ]
+    with contextlib.ExitStack() as stack:
+        mocks = [stack.enter_context(patch) for patch in patches]
+        BeginPublication(workflow=article.articleworkflow, user=eo_user, request=fake_request).run()
+    return mocks[1], files_before
+
+
+@pytest.mark.django_db
+def test_finish_publication_with_publication_bundle(
+    review_sections: list[Section],  # noqa: ARG001
+    rfp_article: Article,
+    fake_request: HttpRequest,
+    eo_user: Account,
+):
+    """The bundle's PDF and XML are published, the bundle is stored and sent (specs#3192)."""
+    mocked_send, _ = _publish_with_bundle(rfp_article, eo_user, fake_request)
+
+    workflow = ArticleWorkflow.objects.get(pk=rfp_article.articleworkflow.pk)
+    assert workflow.state == ArticleWorkflow.ReviewStates.PUBLISHED, "The paper should be published"
+    article = workflow.article
+    assert sorted(galley.label for galley in article.galley_set.all()) == ["PDF", "XML"], "Wrong galleys"
+    assert PublicationBundle.get_stored_file(article) is not None, "The bundle should be stored"
+    mocked_send.assert_called_once()
+    sent_article, sent_bundle, sent_name = mocked_send.call_args.args
+    assert sent_article.pk == article.pk, "The bundle of this article should be sent"
+    assert sent_name == f"{MOCK_BUNDLE_NAME}.zip", "The bundle is sent under JA's name"
+    assert _zip_names(sent_bundle) == [f"{MOCK_BUNDLE_NAME}ej.zip", f"{MOCK_BUNDLE_NAME}info.xml"], "Full bundle"
+
+    # wjs-profile-project#298: the EO is told, with a message that is information, not a task
+    delivery_messages = Message.objects.filter(object_id=article.pk, subject__startswith=BUNDLE_DELIVERED_SUBJECT)
+    assert delivery_messages.count() == 1, "Exactly one delivery message is expected"
+    delivery_message = delivery_messages.get()
+    assert delivery_message.read_by_eo, "The delivery message must be flagged as read by the EO"
+    assert list(delivery_message.recipients.all()) == [get_eo_user(article)], "The delivery message is for the EO"
+    assert not Message.objects.filter(
+        object_id=article.pk, pk__gt=delivery_message.pk, subject__startswith=BUNDLE_DELIVERED_SUBJECT
+    ).exists(), "Only one delivery message"
+    later_messages = Message.objects.filter(object_id=article.pk, pk__gt=delivery_message.pk)
+    assert later_messages.exists(), "The publication message is logged after the delivery one"
+
+
+@pytest.mark.django_db
+def test_finish_publication_rolls_back_when_the_bundle_is_not_delivered(
+    review_sections: list[Section],  # noqa: ARG001
+    rfp_article: Article,
+    fake_request: HttpRequest,
+    eo_user: Account,
+):
+    """A failed send fails the whole publication: nothing is kept, the operator is told (specs#3192)."""
+    galleys_before = set(rfp_article.galley_set.values_list("pk", flat=True))
+    mail.outbox = []
+
+    mocked_send, files_before = _publish_with_bundle(
+        rfp_article, eo_user, fake_request, send_side_effect=SFTPSendError("connection refused")
+    )
+
+    mocked_send.assert_called_once()
+    workflow = ArticleWorkflow.objects.get(pk=rfp_article.articleworkflow.pk)
+    assert workflow.state == ArticleWorkflow.ReviewStates.PUBLICATION_IN_PROGRESS, "The paper must not be published"
+    article = workflow.article
+    assert article.stage != submission_models.STAGE_PUBLISHED, "The article must not be published"
+    assert set(article.galley_set.values_list("pk", flat=True)) == galleys_before, "Galleys must be unchanged"
+    assert PublicationBundle.get_stored_file(article) is None, "No bundle should be stored"
+    assert _article_files(article) == files_before, "Files written for the publication should be removed"
+    failure_mails = [
+        m for m in mail.outbox if m.subject == "Publication failed: bundle not delivered to the publisher"
+    ]
+    assert len(failure_mails) == 1, "The operator should be told"
+    assert "connection refused" in failure_mails[0].body, "The reason should be reported"
+    assert not Message.objects.filter(
+        object_id=article.pk, subject__startswith=BUNDLE_DELIVERED_SUBJECT
+    ).exists(), "No delivery message for a bundle that was not delivered"
+
+
+@pytest.mark.django_db
+def test_finish_publication_stops_when_the_bundle_is_not_generated(
+    review_sections: list[Section],  # noqa: ARG001
+    rfp_article: Article,
+    fake_request: HttpRequest,
+    eo_user: Account,
+):
+    """A failed bundle generation stops the publication before anything is sent (specs#3192)."""
+    mail.outbox = []
+
+    mocked_send, files_before = _publish_with_bundle(
+        rfp_article,
+        eo_user,
+        fake_request,
+        ja_answer=create_mock_publication_bundle_zip(service_log="INFO ok\nERROR From: bad xml\n"),
+    )
+
+    mocked_send.assert_not_called()
+    workflow = ArticleWorkflow.objects.get(pk=rfp_article.articleworkflow.pk)
+    assert workflow.state == ArticleWorkflow.ReviewStates.PUBLICATION_IN_PROGRESS, "The paper must not be published"
+    assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_FAILED, "Failure not recorded"
+    assert PublicationBundle.get_stored_file(workflow.article) is None, "No bundle should be stored"
+    assert _article_files(workflow.article) == files_before, "Files written for the publication should be removed"
+    failure_mails = [m for m in mail.outbox if m.subject == "Final galley generation failed"]
+    assert len(failure_mails) == 1, "The operator should be told"
+    assert "ERROR From: bad xml" in failure_mails[0].body, "The JA log should be reported"
 
 
 @pytest.mark.django_db

@@ -39,9 +39,12 @@ from django.shortcuts import get_object_or_404
 from django.template import Context
 from django.urls import resolve, reverse, reverse_lazy
 from django.utils import timezone
+from django.utils.decorators import method_decorator
+from django.utils.functional import cached_property
 from django.utils.module_loading import import_string
 from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.cache import never_cache
 from django.views.generic import (
     CreateView,
     DeleteView,
@@ -69,7 +72,7 @@ from wjs.jcom_profile import permissions as base_permissions
 from wjs.jcom_profile.constants import role_label
 from wjs.jcom_profile.jpbridge.logic import can_access_my_payments
 from wjs.jcom_profile.mixins import HtmxMixin, PaginatedViewMixin
-from wjs.jcom_profile.models import IssueParameters, StaffWorkloadParameters
+from wjs.jcom_profile.models import IssueParameters
 from wjs.jcom_profile.pagination import CountlessPaginator
 from wjs.jcom_profile.utils import get_eo_user
 
@@ -80,7 +83,12 @@ from .communication_utils import (
     sender_signature_role,
 )
 from .conversion import LatexReportConvertService
-from .events.assignment import annotate_workload_availability
+from .events.assignment import (
+    EDITOR_LABEL_CURRENT,
+    EDITOR_LABEL_PAST,
+    ReplayCandidate,
+    explain_default_assignment_candidates,
+)
 from .filters import (
     AuthorArticleWorkflowFilter,
     AutomaticAssignmentAuditFilter,
@@ -151,11 +159,13 @@ from .models import (
     ArticleWorkflow,
     AttentionCondition,
     AutomaticAssignmentAudit,
+    AutomaticAssignmentCandidate,
     EditorDecision,
     EditorRevisionRequest,
     LatexPreamble,
     Message,
     MessageRecipients,
+    PastEditorAssignment,
     PermissionAssignment,
     Reminder,
     TypesettingVersion,
@@ -163,6 +173,13 @@ from .models import (
     WorkflowReviewAssignment,
 )
 from .prophy import Prophy
+from .selection_snapshot import (
+    SNAPSHOT_EXPIRED_MESSAGE,
+    SNAPSHOT_REFRESHED_MESSAGE,
+    clear_snapshot,
+    load_snapshot,
+    store_snapshot,
+)
 from .utils import get_report_form
 
 if TYPE_CHECKING:
@@ -2304,7 +2321,14 @@ class AutomaticAssignmentAuditList(BaseRelatedViewsMixin, FilterView):
         """
         audits = (
             AutomaticAssignmentAudit.objects.for_journal(self.request.journal)
-            .select_related("article__articleworkflow", "editor")
+            .select_related("article__articleworkflow", "article__journal", "editor")
+            .annotate(
+                selected_rank=Subquery(
+                    AutomaticAssignmentCandidate.objects.filter(audit=OuterRef("pk"), selected=True)
+                    .order_by("position")
+                    .values("rank")[:1]
+                )
+            )
             .order_by("-created_at", "-pk")
         )
         user = self.request.user
@@ -3647,9 +3671,15 @@ class DeselectReviewer(BaseRelatedViewsMixin, UpdateView):
         return initial
 
 
+@method_decorator(never_cache, name="dispatch")
 class SupervisorAssignEditor(BaseRelatedViewsMixin, HtmxMixin, UpdateView):
     """
-    If the user is an editor of a special issue, they will be able to assign the paper to a different editor
+    Let a supervisor (EO, director, special issue editor) assign the paper to a different editor.
+
+    The full-page GET computes the default algorithm's calculation and stores it in the session (snapshot); the htmx
+    fragments and the POST read it back and never recompute it, except a POST that finds no usable snapshot: it
+    assigns nothing, recomputes and stores the calculation and shows the page again with the user's input and a
+    notice to confirm again. Responses are never cached, so going back always re-requests the page.
     """
 
     model = ArticleWorkflow
@@ -3659,6 +3689,9 @@ class SupervisorAssignEditor(BaseRelatedViewsMixin, HtmxMixin, UpdateView):
     context_object_name = "workflow"
     edit_permissions: bool = False
     selected_editor: Account = None
+    #: Editor to preselect when the page is shown again after a refresh of the calculation.
+    preselected_editor_pk: int | None = None
+    snapshot_refreshed: bool = False
 
     def test_func(self):
         """
@@ -3699,64 +3732,111 @@ class SupervisorAssignEditor(BaseRelatedViewsMixin, HtmxMixin, UpdateView):
         except WjsEditorAssignment.DoesNotExist:
             return None
 
-    def _editors_with_keywords(self, search_text) -> QuerySet[Account]:
+    def _compute_candidates(self) -> list[ReplayCandidate]:
         """
-        Provide every SECTION_EDITOR_ROLE editor, ranked and annotated with availability info.
+        Compute the default algorithm's calculation for every section editor of the journal.
 
-        Matches wjs-develop's pre-existing behavior: every SECTION_EDITOR_ROLE editor stays
-        visible and selectable regardless of availability (disabled, on vacation, over their
-        monthly cap, or with no StaffWorkloadParameters configured at all) — availability only
-        differentiates via the workload annotation and the template's existing "permanently disabled"/
-        "unavailable" badges (see editor_list.html), it never excludes. This is a deliberate
-        difference from automatic assignment, which does hard-exclude on availability
-        (get_available_editor_parameters): the EO needs to see everyone to make an informed
-        manual override.
-
-        Reuses Account.objects.get_editors_with_keywords for the keyword annotation (unchanged,
-        still shared with automatic assignment via annotate_keyword_ranking) and
-        annotate_workload_availability for the workload figures (also unchanged/shared), but does
-        not filter on either.
-
-        The list is filtered by removing the current editor, if any, and any of the article's authors.
+        The dry run is used whatever assignment function the journal is configured with. Editors are never excluded
+        by availability (unavailable ones are listed without rank); the article's authors are excluded. The current
+        editor, if any, is kept: it is shown marked and not selectable, and stored in the manual audit round, so the
+        ranks have no gaps and the round shows where the outgoing editor ranked.
         """
-        article = self.object.article
-        article_authors = article.author_accounts.all()
+        return explain_default_assignment_candidates(self.object.article, include_all_section_editors=True)
+
+    @cached_property
+    def snapshot(self) -> list[ReplayCandidate] | None:
+        """The calculation shown when the page was opened, or None when missing (expired session, no page GET)."""
+        return load_snapshot(self.request.session, self.object.article)
+
+    def _managing_editor_ids(self) -> set[int]:
+        """Return the managing editors of the article's primary issue when it is a special issue."""
+        issue = self.object.article.primary_issue
+        if issue and issue.issue_type and issue.issue_type.code == "collection":
+            return set(issue.managing_editors.values_list("pk", flat=True))
+        return set()
+
+    def _displayed_candidates(self, managing_editor_ids: set[int]) -> list[ReplayCandidate]:
+        """
+        Return the snapshot candidates in display order, filtered by the name search.
+
+        The special issue's managing editors come first (stable sort, ranks unchanged); this reordering is
+        display-only, the snapshot keeps the algorithm order.
+        """
+        candidates = self.snapshot or []
+        if search_text := self.request.GET.get("search", None):
+            search_text = search_text.lower()
+            candidates = [
+                candidate
+                for candidate in candidates
+                if search_text in (candidate.editor.first_name or "").lower()
+                or search_text in (candidate.editor.last_name or "").lower()
+            ]
+        return sorted(candidates, key=lambda candidate: candidate.editor.pk not in managing_editor_ids)
+
+    def get(self, request, *args, **kwargs):
+        """
+        Render the page; the full page (not the htmx fragments) computes and stores the snapshot.
+
+        Nothing is written to the database.
+        """
+        if not self.htmx:
+            self.object = self.get_object()
+            store_snapshot(request.session, self.object.article, self._compute_candidates())
+        return super().get(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        """
+        Confirm the selection against the stored snapshot.
+
+        Without a usable snapshot nothing is assigned: see :py:meth:`_refresh_snapshot`.
+        """
+        self.object = self.get_object()
+        if self.snapshot is None:
+            return self._refresh_snapshot()
+        form = self.get_form()
+        if form.is_valid():
+            return self.form_valid(form)
+        return self.form_invalid(form)
+
+    def _refresh_snapshot(self) -> HttpResponse:
+        """
+        Recompute and store the calculation, then show the page again from it, keeping what the user entered.
+
+        The form is unbound (no field errors), initialised from the POST; the chosen editor is preselected only if
+        still listed and selectable (not the current editor).
+        """
+        candidates = self._compute_candidates()
+        store_snapshot(self.request.session, self.object.article, candidates)
+        self.snapshot = candidates
+        self.snapshot_refreshed = True
+        data = self.request.POST
+        current_editor = self._get_current_editor()
+        # The current editor is listed but not selectable, so it is never preselected
+        listed = {
+            candidate.editor.pk: candidate.editor for candidate in candidates if candidate.editor != current_editor
+        }
         try:
-            current_editor = WjsEditorAssignment.objects.get_current(self.object).editor
-        except WjsEditorAssignment.DoesNotExist:
-            current_editor = None
-
-        section_editors = core_models.AccountRole.objects.filter(
-            journal=article.journal,
-            role=core_models.Role.objects.get(slug=constants.SECTION_EDITOR_ROLE),
-        ).values_list("user")
-        section_editor_parameters = annotate_workload_availability(
-            StaffWorkloadParameters.objects.filter(journal=article.journal, user__in=section_editors),
-        )
-
-        qs = (
-            Account.objects.get_editors_with_keywords(article, current_editor)
-            .filter(pk__in=section_editors)
-            .exclude(pk__in=article_authors)
-            .annotate(
-                available_workload_month=Subquery(
-                    section_editor_parameters.filter(user=OuterRef("pk")).values("available_workload_month")[:1],
-                ),
-                available_workload_30d=Subquery(
-                    section_editor_parameters.filter(user=OuterRef("pk")).values("available_workload_30d")[:1],
-                ),
-            )
-            .order_by(
-                F("keyword_score").desc(nulls_last=True),
-                F("num_shared_kwds").desc(),
-                F("available_workload_30d").desc(nulls_last=True),
-                "id",
-            )
-        )
-        if search_text:
-            search_filters = Q(Q(first_name__icontains=search_text) | Q(last_name__icontains=search_text))
-            qs = qs.filter(search_filters)
-        return qs
+            chosen = listed.get(int(data.get("selected_editor")))
+        except (TypeError, ValueError):
+            # Absent or unusable value (tampered, non-ASCII digits, ...): no preselection
+            chosen = None
+        self.preselected_editor_pk = chosen.pk if chosen else None
+        kwargs = self.get_form_kwargs()
+        kwargs.pop("data", None)
+        kwargs.pop("files", None)
+        # Fields absent from the POST keep the form's defaults; an explicitly posted empty text stays empty
+        posted = {
+            name: data[name] for name in ("search", "note_for_past_editor", "note_for_new_editor") if name in data
+        }
+        kwargs["initial"] = {
+            **kwargs.get("initial", {}),
+            **posted,
+            "set_visibility_rights": bool(data.get("set_visibility_rights")),
+        }
+        if chosen:
+            kwargs["selected_editor"] = chosen
+        form = self.get_form_class()(**kwargs)
+        return self.render_to_response(self.get_context_data(form=form))
 
     def get_initial(self):
         initial = super().get_initial()
@@ -3764,19 +3844,42 @@ class SupervisorAssignEditor(BaseRelatedViewsMixin, HtmxMixin, UpdateView):
         return initial
 
     def get_context_data(self, **kwargs) -> Context:
+        """
+        Add the candidates to display and what the templates need to render them.
+
+        ``candidates`` are the snapshot's candidates in display order (special-issue managing editors first),
+        ``snapshot_expired`` tells that there is no snapshot to show (htmx fragments only: the user must reload the
+        page), ``snapshot_refreshed_message`` is set when a POST found no snapshot and the calculation was recomputed,
+        ``preselected_editor_pk`` is the editor chosen before that refresh, if still listed.
+        """
         context = super().get_context_data(**kwargs)
-        search_text = self.request.GET.get("search", None)
-        context["editors_with_keywords"] = self._editors_with_keywords(search_text)
+        managing_editor_ids = self._managing_editor_ids()
+        context["candidates"] = self._displayed_candidates(managing_editor_ids)
+        context["managing_editor_ids"] = managing_editor_ids
+        context["past_editor_ids"] = set(
+            PastEditorAssignment.objects.filter(article=self.object.article).values_list("editor_id", flat=True)
+        )
+        context["snapshot_expired"] = self.snapshot is None
+        context["snapshot_expired_message"] = str(SNAPSHOT_EXPIRED_MESSAGE)
+        context["snapshot_refreshed_message"] = str(SNAPSHOT_REFRESHED_MESSAGE) if self.snapshot_refreshed else ""
+        context["preselected_editor_pk"] = self.preselected_editor_pk
         context["current_editor"] = self._get_current_editor()
+        context["current_editor_label"] = EDITOR_LABEL_CURRENT
+        context["past_editor_label"] = EDITOR_LABEL_PAST
         return context
 
     def get_form_kwargs(self) -> Dict[str, Any]:
+        """
+        The choice is validated against the snapshot's editors: what was shown is what can be confirmed.
+
+        The form narrows ``selectable_editors`` to the snapshot; without a snapshot nothing is selectable.
+        """
         kwargs = super().get_form_kwargs()
-        search_text = self.request.GET.get("search", None)
         kwargs["user"] = self.request.user
         kwargs["request"] = self.request
         kwargs["instance"] = self.object
-        kwargs["selectable_editors"] = self._editors_with_keywords(search_text)
+        kwargs["selectable_editors"] = Account.objects.all() if self.snapshot is not None else Account.objects.none()
+        kwargs["snapshot"] = self.snapshot
         if selected_editor_pk := self.request.GET.get("selected_editor", None):
             kwargs["selected_editor"] = Account.objects.get(pk=selected_editor_pk)
         return kwargs
@@ -3794,7 +3897,14 @@ class SupervisorAssignEditor(BaseRelatedViewsMixin, HtmxMixin, UpdateView):
         """If the form is valid, save the assignment and return a response."""
         self.edit_permissions = form.assign_permissions
         self.selected_editor = form.cleaned_data["selected_editor"]
-        return super().form_valid(form)
+        try:
+            response = super().form_valid(form)
+        except (ValueError, ValidationError) as e:
+            form.add_error(None, e)
+            return super().form_invalid(form)
+        # The calculation is consumed: a stale tab or back-button re-POST assigns nothing and refreshes the list
+        clear_snapshot(self.request.session, self.object.article)
+        return response
 
 
 class JournalEditorsView(BaseRelatedViewsMixin, ListView):

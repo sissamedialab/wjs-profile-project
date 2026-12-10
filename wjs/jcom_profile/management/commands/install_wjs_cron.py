@@ -70,6 +70,13 @@ class Command(BaseCommand):
                 "type": "daily",
             },
             {
+                # refs wjs/specs#1099: the command sends only on each journal's configured weekdays
+                "name": f"{cwd}_send_accepted_papers_digest",
+                "time": 8,
+                "task": "send_accepted_papers_digest",
+                "type": "daily",
+            },
+            {
                 "name": f"{cwd}_archive_counter_reports",
                 "time": 3,
                 "task": "archive_counter_reports",

@@ -9,22 +9,27 @@
   <dd>{% translate "Yes when the chosen editor shares at least one keyword with the article." %}</dd>
   <dt>{% translate "Rank" %}</dt>
   <dd>
-    {% translate "Position among the editors still eligible (not an author of the article, available, with monthly workload left). Candidates are ranked by keyword score, then by the number of shared keywords, then by 30-day availability. Rank 1 is the editor picked." %}
+    {% translate "Position among the editors still eligible (not an author of the article, available, with monthly workload left). Candidates are ranked by keyword score, then by the number of shared keywords, then by 30-day availability. In an automatic selection rank 1 is the editor picked; in a manual selection the rank is the rank the algorithm gave the chosen editor, when it has one. Rank is a dash when the round stored no ranked candidate (JCOM, special issue, rounds recorded before the candidates were kept)." %}
+  </dd>
+  <dt>{% translate "Selection" %}</dt>
+  <dd>
+    {% translate "Automatic: the editor was picked by the assignment algorithm. Manual: the editor was chosen by the EO or the director." %}
   </dd>
   <dt>{% translate "Outcome" %}</dt>
   <dd>
     {% translate "Why an editor won or lost: selected; lower keyword score; same score but fewer shared keywords; same score and shared keywords but less 30-day availability; or a full tie, lost on id. Editors that were not eligible show why: author of the article, not available (disabled, on leave or no workload) or monthly limit reached." %}
+    {% translate "In a manual selection, 'selected' marks the editor chosen by EO or director, 'past editor' the editor in charge when the list was calculated, replaced by the selection; the highest-ranked editor, when neither of them, shows 'highest ranked, not selected'." %}
   </dd>
 </dl>
 <h3 class="fs-5">{% translate "Keywords" %}</h3>
 <dl>
-  <dt>{% translate "Matching keywords" %}</dt>
+  <dt>{% translate "Matching keywords (Matching Kwds)" %}</dt>
   <dd>
     {% translate "How many keywords of the article the editor also has among their own. Each shared keyword is listed with its weight for the article and for the editor; a dash is an article keyword without a weight, counted as 100." %}
   </dd>
   <dt>{% translate "Max keyword weight" %}</dt>
   <dd>{% translate "The highest weight, set by the EO, among the keywords of the editor that match the article." %}</dd>
-  <dt>{% translate "Keyword score" %}</dt>
+  <dt>{% translate "Keyword score (Kwd score)" %}</dt>
   <dd>
     {% translate "How well the weighted keywords of the editor cover the weighted keywords of the article. Each shared keyword counts its article weight times the editor weight (capped at 100); the total is divided by the best possible total, with all the keywords of the article at editor weight 100. 100% means full coverage; a dash means no shared keyword, or a method that does not use keywords." %}
   </dd>

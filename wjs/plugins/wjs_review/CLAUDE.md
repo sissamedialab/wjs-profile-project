@@ -48,6 +48,18 @@ workflow log message, no notifications, no change to assignments, reminders or a
 `latest_state_change` is not updated. The form says so; it's meant only to unstick a paper. Add and delete are
 disabled. Search and filters are shared with the Articles page via wjs-themes' `ArticleSearchFilterMixin`.
 
+**Report files in the advanced admin (wjs/specs#3433).** The reviewer report page
+(`advanced_admin/admin.py::WorkflowReviewAssignmentAdmin`) and the editor report page (`EditorDecisionAdmin`)
+show each attached file in a single row, with the name the site shows (`render_file_row`: site name, Open, Edit file
+on the wjs-themes `core.File` page, and the filename when it differs); without a file, the row is the usual select
+(`get_fields`). The LaTeX PDF's label is not used on the site. The reviewer page edits the
+attachment title (`report_form_answers["author_file_title"]`). The editor page (`forms.EditorDecisionForm`) has
+one "Shown to author" toggle, with Open and Edit file links, per completed review with a file in the decision's round
+(`WorkflowReviewAssignmentQuerySet.shareable_files`); its initial value is
+`WorkflowReviewAssignment.is_file_shared_with_author()` (`shared_report` and the author's secondary permission).
+Changed toggles run `logic.SetReviewFileSharedWithAuthor`, the same path `HandleDecision` uses: it is a silent
+edit (no message, no notification) and applies to the whole review round.
+
 `Decisions` (`models.py:415-436`, `TextChoices`) re-uses Janeway's `review.const.EditorialDecisions` values
 for the decisions that must interoperate with Janeway core (`minor_revisions`, `major_revisions`,
 `technical_revisions`, `open_appeal`) and adds WJS-only ones (`accept`, `reject`, `not_suitable`,
@@ -441,6 +453,29 @@ filtering exclusively through custom querysets in `managers.py`:
 monkeypatched onto Janeway's core manager rather than defined in `managers.py` — same pattern, different
 attachment point, because the target model belongs to Janeway core, not this plugin.
 
+## Galleys from jcomassistant & the publication bundle
+
+- **Every galley produced by jcomassistant (JA) is saved through `JAGalleySaver`** (`logic__production.py`), one
+  `save_<format>` method per `expected_galleys` format (`pdf`, `epub`, `html`, `xml`); PDF/EPUB/XML share
+  `_save_simple_galley()`, HTML adds body processing and image handling. `AttachGalleys` (proofs, publication, `/zip/`
+  API) and `PublicationBundle` compose a saver: don't add galley-saving code anywhere else.
+- **Every JA zip answer must carry exactly one service log** (`galleys-output.srvc_log`): `check_ja_service_log()`
+  fails on a missing log, on more than one, and on any `ERROR`/`CRITICAL` line. Only the service log is read, not the
+  per-format logs.
+- **Publication bundle (IOP journals, wjs/specs#3192).** A journal listed in
+  `settings.WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS` (JCAP) does not use `expected_galleys` at publication:
+  `PublicationBundle` asks JA's `/api/v2/iop_bundle` (sources + `build_esms_zip()`), saves the bundle's PDF and XML as
+  galleys, stores the rest as a `core.File` labelled "Publication bundle" (without PDF, XML and ESMs; looked up only
+  through `PublicationBundle.get_stored_file()` — a documented deviation from the queryset rule, see D5 in
+  `docs/superpowers/plans/2026-11-10-iop-publication-bundle.md`), and sends the full bundle via SFTP
+  (`final-files`, under the name JA chose). The JA answer is nested: answer zip → `<name>.zip` (sent as it is) →
+  `<name>ej.zip` (PDF, XML, `images/`, ESMs).
+- **Order and failure handling.** `FinishPublication.run()`: generate → `update_state()` → send → EO "bundle
+  delivered" message (`log_delivery()`, already read by the EO) → `_log_operation()`, all in one transaction. A
+  failed generation or send rolls everything back; the exception is caught *outside* the transaction, the files
+  written to disk are removed (`discard_written_files()`), and the operator is emailed. The `/zip/` API
+  (`api/logic.py`) does the same on a correction and answers 502.
+
 ## Tests (`tests/`, plugin-specific conventions)
 
 Beyond the repo-wide rules in `.claude/rules/tests.md`:
@@ -452,10 +487,19 @@ Beyond the repo-wide rules in `.claude/rules/tests.md`:
   has a matching private `_foo_article(...)` helper doing the actual state mutation, callable directly when a
   test needs custom parameters (e.g. to skip email side effects between setup steps). When a test needs an
   article in a given workflow state, reach for the existing fixture in this chain before hand-rolling setup.
+- **JA is mocked twice over.** Part of the article fixture chain (up to `rfp_article`) pulls in
+  `mock_jcomassistant_post`, which patches `requests.post` for the *whole* test (any JA call answers the galley mock
+  zip); the session-wide dummy server `http_server` (`tests/test_helpers.py`, routes `/galleys`, `/iop_bundle`,
+  `/pubdata`, ...) is only reached by tests outside that chain (e.g. `published_article` in `test_api.py`). When a test
+  needs a specific JA answer, patch the `JcomAssistantClient` method directly. `create_mock_zip()` and
+  `create_mock_publication_bundle_zip()` build answers shaped like JA's.
 - **Factory-fixture pattern**: several fixtures return a callable rather than a fixed object
   (`create_note`/`create_user_message`/`zip_with_tex_with_query`) — `def _foo(...): ...` +
   `@pytest.fixture def foo(): return _foo`, letting tests call the fixture with custom args.
   `wjs.jcom_profile.tests.conftest` is star-imported, so fixtures are layered across two apps.
+- **File cleanup**: `cleanup_own_article_files` deletes only the files (and history files) of the test database's
+  own `File` rows, so it is safe under `-n`; the older `cleanup_test_files_from_folder_files` globs every test file
+  under `files/` and can delete another worker's files. Prefer the former for new tests that write article files.
 - **`--run-academic` custom pytest option** (registered in this plugin's `conftest.py`) gates slow/expensive
   tests (`test_academic.py`, parts of `test_attentionconditions.py`/`test_crossref.py`) behind
   `@pytest.mark.skipif("not config.getoption('--run-academic')")` — pass `--run-academic` explicitly to include
@@ -501,10 +545,16 @@ asked, and so you don't copy them into new code either:
   `explain_default_assignment_candidates` *before* the assignment changes any workload. It is the same explanation
   the replay's candidates CSV uses (the helpers live in `events/assignment.py`, which the replay imports).
   Audits written before the snapshot existed, and special-issue/JCOM audits, have no candidates.
-- EO/directors browse it at `wjs-automatic-assignment-audit` (`AutomaticAssignmentAuditList`); the article title
-  there opens `wjs-automatic-assignment-audit-article` (`AutomaticAssignmentAuditArticle`: every audit of the article,
-  newest first, with its candidates), while the article status page has its own "Article page" button. Neither is in
-  `related_views`: the navigation link is added manually.
+- EO/directors browse it at `wjs-automatic-assignment-audit` (`AutomaticAssignmentAuditList`). Its columns follow the
+  Editor Selection table: Date, Manuscript (the preprint ID `<journal code>_<article id>` only, linking to
+  `wjs-automatic-assignment-audit-article`, `AutomaticAssignmentAuditArticle`: every audit of the article, newest first,
+  with its candidates, keeping the list's GET filters), Rank (`selected_rank`, a `Subquery` over the selected
+  candidate, a dash when the round has no selected or no ranked candidate), Editor, Selection (`is_manual`: Manual or
+  Automatic), then the keyword and workload figures. The filters are editor, preprint ID (`preprint_id`, through
+  `filters.filter_by_article_identifiers`, shared with the workflow lists' identifier search: identifier substring or
+  exact article id, after stripping the journal code), from and to date; there are no algorithm or matched-by-keyword
+  filters. The article status page has its own "Article page" button. Neither page is in `related_views`: the
+  navigation link is added manually.
   Both pages include `automatic_assignment_audit/elements/scores_help.html`: a button opening the base modal
   (`wjs_review/base/elements/modal.html`) that explains every score shown in the list columns and the candidates
   table (body in `elements/scores_help_body.html`, following the Editor Selection logic spec).

@@ -224,6 +224,16 @@ WJS_REVIEW_ACCEPTANCE_ZIP_SEND_FUNCTIONS = {
     "JCAP": "plugins.wjs_review.metadata_export.publishers.send_zip_to_iop",
 }
 
+# Per-journal functions that send an article's publication bundle to the publisher (wjs/specs#3192).
+# A journal listed here takes the "publication bundle" path when the EO finishes publication (and when the
+# galleys of a published article are regenerated via the API): WJS asks jcomassistant for the bundle
+# (/api/v2/iop_bundle) instead of the `expected_galleys`, saves PDF and XML as galleys, stores the rest of the
+# bundle as a "Publication bundle" file, and sends the full bundle to the publisher; a failed send fails the
+# whole publication. Journals with no entry here are not affected; there is deliberately no `None` (default) key.
+WJS_REVIEW_PUBLICATION_BUNDLE_SEND_FUNCTIONS = {
+    "JCAP": "plugins.wjs_review.metadata_export.publishers.send_publication_bundle_to_iop",
+}
+
 # Per-journal SFTP endpoint for delivering the production export zip (wjs/specs#2972).
 # JCAP points at IOP's real server: host, username and host_key are not secrets, so they are set here.
 # The credentials (private_key_path/password) are empty here and must be supplied by an instance's own
@@ -283,6 +293,15 @@ WJS_ARTICLE_WITHDRAWN_PRESS_NOTIFICATION_ENABLED = {
     None: False,
     "JCOM": True,
     "JCOMAL": False,
+}
+
+# Digest of the papers accepted since the previous digest, sent to the press office on fixed weekdays.
+# Journals not listed here get no digest. Weekdays follow Python's date.weekday(): Monday=0 ... Sunday=6.
+# https://gitlab.sissamedialab.it/wjs/specs/-/issues/1099
+WJS_ACCEPTED_PAPERS_PRESS_DIGEST = {
+    "JCOM": {"recipients": ("jnews@sissamedialab.it",), "weekdays": (4,)},
+    "JCAP": {"recipients": ("jnews@sissamedialab.it", "liciaverde@gmail.com"), "weekdays": (2, 4)},
+    "JSTAT": {"recipients": ("jnews@sissamedialab.it",), "weekdays": (2, 4)},
 }
 
 TEMPLATES[0]["OPTIONS"]["context_processors"].append("wjs.jcom_profile.context_processors.date_format")
@@ -566,14 +585,12 @@ WJS_JOURNALS_REQUIRING_PUBLISHER_CONFIRMATION = ["JCAP"]
 # Kept linked to WJS_ARTICLE_PUBLISHED_SOCIAL_NOTIFICATION_EMAILS (refs wjs/specs#3016).
 WJS_JOURNALS_WITH_SOCIAL_MEDIA_FILES = list(WJS_ARTICLE_PUBLISHED_SOCIAL_NOTIFICATION_EMAILS.keys())
 
-# The list of journals for which we should show editor keywords when selecting a new editor
-WJS_SHOW_EDITOR_KEYWORDS = []
-
 # Associating each journal with Its custom Review Form
 WJS_REVIEW_CUSTOM_REPORT_FORMS = {
     None: "plugins.wjs_review.forms.JCOMReportForm",
     "JCOM": "plugins.wjs_review.forms.JCOMReportForm",
     "JCOMAL": "plugins.wjs_review.forms.JCOMReportForm",
+    "JCAP": "plugins.wjs_review.forms.JCAPReportForm",
     "JQuant": "plugins.wjs_review.forms.JQuantReportForm",
 }
 

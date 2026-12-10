@@ -149,6 +149,8 @@ Deploy to dev:
   extends:
     - .deploy
   when: manual
+  # Do not wait on earlier stages: allow deploying to test even if tests fail (specs#3523)
+  needs: []
   variables:
     SERVER_IP: "$TEST_SERVER_IP"
     SERVER_USER: "$TEST_SERVER_USER"
