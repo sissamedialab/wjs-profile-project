@@ -4,7 +4,6 @@ from .plugin_settings import MANAGER_URL
 from .views import (
     AdminOpensAppealView,
     ArticleAdminDecision,
-    ArticleAdminDispatchAssignment,
     ArticleAttentionConditions,
     ArticleDecision,
     ArticleDetails,
@@ -54,6 +53,7 @@ from .views import (
     MessageNoteUpdateView,
     MessagesOverview,
     PostponeRevisionRequestDueDate,
+    ReleaseHeldSubmissionView,
     ReviewDeclined,
     ReviewEnd,
     ReviewerArchived,
@@ -184,9 +184,9 @@ urlpatterns = [
     path("decision/<int:pk>/", ArticleDecision.as_view(), name="wjs_article_decision"),
     path("admin_decision/<int:pk>/", ArticleAdminDecision.as_view(), name="wjs_article_admin_decision"),
     path(
-        "dispatch_assignment/<int:pk>/",
-        ArticleAdminDispatchAssignment.as_view(),
-        name="wjs_article_dispatch_assignment",
+        "release_held_submission/<int:pk>/<str:mode>/",
+        ReleaseHeldSubmissionView.as_view(),
+        name="wjs_release_held_submission",
     ),
     path("decision/unassign/<int:pk>/", EditorDeclineAssignmentView.as_view(), name="wjs_unassign_assignment"),
     path("review/<int:assignment_id>/", ReviewSubmit.as_view(), name="wjs_review_review"),

@@ -1,13 +1,13 @@
 {% load i18n wjs_articles wjs_review %}
 {% if generic %}
-    <span class="badge {{ article_classes.state_css }}" title="State: {{ workflow.state_label }}">{{ workflow.state_label }}</span>
+    <span class="badge {{ article_classes.state_css }}" title="State: {{ workflow|state_label_for:request.user }}">{{ workflow|state_label_for:request.user }}</span>
 {% elif brief %}
-    <span class="badge {{ article_classes.state_css }}" title="State: {{ workflow.state_label }}">{{ workflow.state_label }}</span>
+    <span class="badge {{ article_classes.state_css }}" title="State: {{ workflow|state_label_for:request.user }}">{{ workflow|state_label_for:request.user }}</span>
   {% include "wjs_review/lists/elements/attention.html" %}
 {% else %}
   <div class="top-0 py-2">
-    <span class="badge {{ article_classes.state_css }}" title="State: {{ workflow.state_label }}">
-      {{ workflow.state_label }}<br>
+    <span class="badge {{ article_classes.state_css }}" title="State: {{ workflow|state_label_for:request.user }}">
+      {{ workflow|state_label_for:request.user }}<br>
       {% with status_date=workflow.article|get_status_date_label %}
         {% if status_date %}
           {% if workflow.article|waiting_author_actions %}

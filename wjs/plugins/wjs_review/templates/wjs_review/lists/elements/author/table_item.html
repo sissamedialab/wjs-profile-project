@@ -1,5 +1,5 @@
 {% load wjs_articles wjs_review wjs_tags %}
-{% article_css_classes workflow as article_classes %}
+{% article_css_classes workflow request.user as article_classes %}
 {% with article=workflow.article attention_flag=workflow|article_requires_attention_tt:user %}
   <tr {% if attention_flag %}class="table-warning"{% endif %}>
     <td data-order="{{ article.pk }}" class="text-nowrap">

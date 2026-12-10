@@ -296,6 +296,25 @@ def has_author_role_by_article(instance: "ArticleWorkflow", user: Account) -> bo
     return base_permissions.has_author_role(instance.article.journal, user)
 
 
+def has_admin_or_any_director_role_by_article(instance: "ArticleWorkflow", user: Account) -> bool:
+    """
+    Check if the user is staff/EO, or a director (or main director) of the article's journal.
+
+    A director who is one of the authors of the article is not considered a director for it
+    (see :py:func:`has_any_director_role_by_article`).
+
+    :param instance: An instance of the ArticleWorkflow class.
+    :type instance: ArticleWorkflow
+
+    :param user: The user to check for role.
+    :type user: Account
+
+    :return: True if the user is staff/EO or a director for the article, False otherwise.
+    :rtype: bool
+    """
+    return has_admin_role_by_article(instance, user) or has_any_director_role_by_article(instance, user)
+
+
 def has_eo_role_by_article(instance: "ArticleWorkflow", user: Account) -> bool:
     """
     Check if the user has the eo role for the article's journal.

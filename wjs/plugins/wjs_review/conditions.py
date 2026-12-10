@@ -527,6 +527,27 @@ def pending_revision_request(workflow: ArticleWorkflow, user: Account) -> Option
         return pending_revision_requests.last()
 
 
+def state_hidden_from_user(workflow: ArticleWorkflow, user: Account) -> bool:
+    """
+    Tell if the real state of the article must be hidden from the user.
+
+    New submissions held for the EO check (PAPER_MIGHT_HAVE_ISSUES, wjs/specs#3186) are shown as "Submitted" to
+    everyone but staff/EO and directors.
+
+    :param workflow: The article workflow.
+    :type workflow: ArticleWorkflow
+
+    :param user: The user looking at the article.
+    :type user: Account
+
+    :return: True if the user must see the neutral "Submitted" state instead of the real one.
+    :rtype: bool
+    """
+    if workflow.state != ArticleWorkflow.ReviewStates.PAPER_MIGHT_HAVE_ISSUES:
+        return False
+    return not permissions.has_admin_or_any_director_role_by_article(workflow, user)
+
+
 def is_appeal_available(workflow: ArticleWorkflow, user: Account) -> str:
     """Check if appeal is available on the current workflow."""
     if not permissions.has_admin_role_by_article(workflow, user):
@@ -636,6 +657,25 @@ def is_author_proofing_late(assignment: GalleyProofing) -> str:
         )
     else:
         return ""
+
+
+SUBMISSION_CHECK_OVERDUE_HOURS = 36
+"""Hours after submission after which a paper held for the EO check is flagged as overdue (wjs/specs#3186)."""
+
+
+def submission_check_is_overdue(article: Article) -> str:
+    """Tell if a new submission held for the EO check has been waiting for too long.
+
+    The paper should be checked within about 48 hours; the EO is warned from 36 hours after the submission.
+    Time-based ACs are evaluated nightly, so the warning appears at the first nightly run after that mark.
+    """
+    if not article.date_submitted:
+        return ""
+    elapsed = timezone.now() - article.date_submitted
+    if elapsed >= datetime.timedelta(hours=SUBMISSION_CHECK_OVERDUE_HOURS):
+        hours = int(elapsed.total_seconds() // 3600)
+        return f"Submission check overdue: submitted {hours} hours ago"
+    return ""
 
 
 def can_edit_permissions_by_assignment(assignment: WorkflowReviewAssignment, user: Account) -> str:

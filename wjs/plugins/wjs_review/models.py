@@ -126,6 +126,21 @@ def process_submission(workflow, **kwargs) -> "ArticleWorkflow.ReviewStates":
         return workflow.ReviewStates.PAPER_MIGHT_HAVE_ISSUES
 
 
+def release_held_submission(workflow, **kwargs) -> "ArticleWorkflow.ReviewStates":
+    """
+    Assign the editor of a submission released after the EO check (wjs/specs#3186).
+
+    Like :py:func:`process_submission`, without the checks: the journal's assignment rule runs; if no editor is found
+    the director reminders are created.
+    """
+    from .events.assignment import dispatch_assignment
+
+    if dispatch_assignment(article=workflow.article):
+        return workflow.ReviewStates.EDITOR_SELECTED
+    create_director_reminders(workflow)
+    return workflow.ReviewStates.EDITOR_TO_BE_SELECTED
+
+
 class Version(Protocol):
     round: ReviewRound | TypesettingRound  # noqa
     started_on: Optional[timezone.datetime]
@@ -1102,16 +1117,31 @@ class ArticleWorkflow(TimeStampedModel):
     def system_process_submission(self):
         pass
 
-    # admin deems issues not important
-    # TODO: in the diagram, the automatic selection of the editor is triggered atuomatically
+    # admin (EO or director) releases a held submission, the editor is selected manually (wjs/specs#3186)
     @transition(
         field=state,
         source=ReviewStates.PAPER_MIGHT_HAVE_ISSUES,
         target=ReviewStates.EDITOR_TO_BE_SELECTED,
-        permission=permissions.has_admin_role_by_article,
+        permission=permissions.has_admin_or_any_director_role_by_article,
         # TODO: conditions=[],
     )
-    def admin_deems_issues_not_important(self):
+    def admin_releases_held_submission_manually(self):
+        pass
+
+    # admin (EO or director) releases a held submission, the editor is selected automatically (wjs/specs#3186)
+    @transition(
+        field=state,
+        source=ReviewStates.PAPER_MIGHT_HAVE_ISSUES,
+        target=GET_STATE(
+            release_held_submission,
+            states=[
+                ReviewStates.EDITOR_SELECTED,
+                ReviewStates.EDITOR_TO_BE_SELECTED,
+            ],
+        ),
+        permission=permissions.has_admin_or_any_director_role_by_article,
+    )
+    def admin_releases_held_submission_automatically(self):
         pass
 
     # editor rejects paper

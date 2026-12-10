@@ -131,11 +131,11 @@ from .forms import (
     WithdrawPreprintForm,
 )
 from .logic import (
-    AdminActions,
     BaseConvertLatexReport,
     ConvertEditorLatexReport,
     ConvertReviewerLatexReport,
     HandleMessage,
+    ReleaseHeldSubmission,
     YakuninPDFGenerationError,
     YakuninPDFGenerationWarnings,
     YakuninRequestError,
@@ -1850,27 +1850,30 @@ class AssignEoToArticle(HtmxMixin, AuthenticatedUserPassesTest, UpdateView):
         return kwargs
 
 
-class ArticleAdminDispatchAssignment(AuthenticatedUserPassesTest, View):
-    model = ArticleWorkflow
+class ReleaseHeldSubmissionView(AuthenticatedUserPassesTest, View):
+    """EO or director releases a new submission held for the EO check (wjs/specs#3186). POST only."""
 
-    def test_func(self):
-        """Verify that only staff can access."""
-        return base_permissions.has_eo_role(self.request.user)
+    model = ArticleWorkflow
+    http_method_names = ["post"]
 
     def load_initial(self, request, *args, **kwargs):
-        """Set current article on object for convenience."""
         super().load_initial(request, *args, **kwargs)
-        self.articleworkflow = get_object_or_404(self.model, pk=self.kwargs["pk"])
+        self.object = get_object_or_404(self.model, pk=self.kwargs["pk"])
 
-    def get(self, *args, **kwargs):
-        """Dispatch the assignment."""
-        AdminActions(
-            workflow=self.articleworkflow,
-            request=self.request,
-            user=self.request.user,
-            decision="dispatch",
-        ).run()
-        return HttpResponseRedirect(reverse("wjs_article_details", args=(self.articleworkflow.id,)))
+    def test_func(self):
+        """Only EO/staff and directors (not authors of the paper) can release it."""
+        return permissions.has_admin_or_any_director_role_by_article(self.object, self.request.user)
+
+    def post(self, request, *args, **kwargs):
+        try:
+            ReleaseHeldSubmission(
+                workflow=self.object, user=request.user, request=request, mode=self.kwargs["mode"]
+            ).run()
+        except ValueError as e:
+            messages.error(request, str(e))
+        else:
+            messages.success(request, _("Paper released."))
+        return HttpResponseRedirect(reverse("wjs_article_details", kwargs={"pk": self.object.pk}))
 
 
 class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
@@ -1922,6 +1925,18 @@ class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
             ),
         ]
 
+    def _tex_report_allowed(self) -> bool:
+        """Tell if the decision report can be written in LaTeX and converted to PDF.
+
+        The conversion needs the current editor assignment: papers that never reached an editor (e.g. new
+        submissions held for the EO check, wjs/specs#3186) keep a plain-text report.
+        """
+        if get_setting(
+            setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
+        ).value not in ["tex", "tex+text"]:
+            return False
+        return WjsEditorAssignment.objects.filter(article=self.object.article).exists()
+
     def form_valid(self, form):
         """
         Executed when DecisionForm is valid
@@ -1929,9 +1944,7 @@ class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
         Even if the form is valid, checks in logic.HandleDecision -called by form.save- may fail as well.
         """
         try:
-            if get_setting(
-                setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
-            ).value in ["tex", "tex+text"] and form.cleaned_data.get("decision_editor_report", None):
+            if self._tex_report_allowed() and form.cleaned_data.get("decision_editor_report", None):
                 assignment = WjsEditorAssignment.objects.get_current(self.object.article.articleworkflow)
                 client = ConvertEditorLatexReport(
                     report_text=form.cleaned_data.get("decision_editor_report"), instance=assignment
@@ -1962,9 +1975,7 @@ class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
         context = super().get_context_data(**kwargs)
         context["submitted_reviews"] = self.submitted_reviews
         context["form_fields"] = get_report_form(self.object.article.journal.code)(journal=self.request.journal).fields
-        context["tex_review_allowed"] = get_setting(
-            setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
-        ).value in ["tex", "tex+text"]
+        context["tex_review_allowed"] = self._tex_report_allowed()
         context["richtext_review_allowed"] = get_setting(
             setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
         ).value in ["rich_text", "tex+text"]
@@ -4516,9 +4527,15 @@ class ConvertLatexEditorReportView(BaseConvertLatexReportView):
     def setup(self, request, *args, **kwargs):
         super().setup(request, *args, **kwargs)
         workflow = ArticleWorkflow.objects.get(pk=kwargs["workflow_id"])
-        self.assignment = WjsEditorAssignment.objects.get_current(workflow)
+        try:
+            self.assignment = WjsEditorAssignment.objects.get_current(workflow)
+        except WjsEditorAssignment.DoesNotExist:
+            # No editor yet (e.g. a new submission held for the EO check, wjs/specs#3186): nothing to convert.
+            self.assignment = None
 
     def test_func(self):
+        if self.assignment is None:
+            return False
         return permissions.is_article_editor_or_eo(self.assignment.article.articleworkflow, self.request.user)
 
 
