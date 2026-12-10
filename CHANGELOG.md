@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.21] - 2026-12-10
+
+- Bump themes and submission dependencies
+
 ## [2.1.20] - 2026-12-10
 
 - [specs#3433: Advanced admin: improve tools to change editor and reviewer reports](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3433) — feat(wjs_review): show report files and author attachment toggles in advanced admin (!1665)
