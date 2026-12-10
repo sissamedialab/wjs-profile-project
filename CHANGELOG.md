@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.1.20] - 2026-12-10
+
+- [specs#3433: Advanced admin: improve tools to change editor and reviewer reports](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3433) — feat(wjs_review): show report files and author attachment toggles in advanced admin (!1665)
+- [specs#3429: Debug of the advanced admin for editor report / reviwer report](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3429) — feat(wjs_review): show report files and author attachment toggles in advanced admin (!1665)
+- [wjs-profile-project#298: As EO I want to be notified on IOP XML ZIP transmission](https://gitlab.sissamedialab.it/wjs/wjs-profile-project/-/work_items/298) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3192: Let WJS process IOP-bundle](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3192) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3190: Let WJS store the new "xml"](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3190) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3302: Evaluate consequences of having a LaTeX compilation path that runs only during publication](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3302) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#2202: Reduce disk space requirement: INTER-version deduplication](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/2202) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3395: As EO / Typesetter I want a button that simulate a compilation in publication mode](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3395) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3484: As EO I want an "action" that regnerates the IOP bundle and lets me download it](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3484) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3450: Allow for manual sending of production/acceptance zip to IOP in case of failure](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3450) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3400: Refactor the jcomassistant calls duplicated by the translation-galleys API](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3400) — feat(wjs_review): send the IOP publication bundle at publication (!1625)
+- [specs#3266: As director I want to improve UI of editor automatic selection audit](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3266) — feat(wjs_review): improve the automatic assignment audit list and add a preprint ID search (!1672)
+- [specs#1325: As EO/director I want a more refined tool to select a new editor](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1325) — feat(wjs_review): improve the automatic assignment audit list and add a preprint ID search (!1672)
+- [specs#3266: As director I want to improve UI of editor automatic selection audit](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3266) — feat(wjs_review): show the algorithm calculation when selecting a new editor and record it as a manual audit round (!1671)
+- [specs#1325: As EO/director I want a more refined tool to select a new editor](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1325) — feat(wjs_review): show the algorithm calculation when selecting a new editor and record it as a manual audit round (!1671)
+- [specs#3516: Add a guard to AssignToEditor so that the business logic prevents assigning a paper to one of its authors as editor](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3516) — feat(wjs_review): show the algorithm calculation when selecting a new editor and record it as a manual audit round (!1671)
+- [specs#3357: Change "recommendation" list in JCAP structured report](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3357) — feat(wjs_review): add JCAP report form with IoP recommendation labels (!1663)
+- [specs#3523: Allow deployment to T envs even if tests fail](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3523) — ci: allow deploy to T1-T5 even if tests fail (!1679)
+- [specs#1705: When papers are published, a notification should be sent to j-social@medialab.sissa.it](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1705) — feat(wjs_review): weekly digest of accepted papers for the press office (!1633)
+- [specs#2032: As EO I want to be notified by email when a paper is withdrawn](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/2032) — feat(wjs_review): weekly digest of accepted papers for the press office (!1633)
+- [specs#1099: As EO I want a notification to be sent to a specific user upon acceptance of papers](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1099) — feat(wjs_review): weekly digest of accepted papers for the press office (!1633)
+
 ## [2.1.19] - 2026-12-07
 
 - [specs#3535 Upgrade filelock to 4.3.0](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3535) —  Upgrade filelock (!1682)
