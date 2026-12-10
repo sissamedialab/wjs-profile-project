@@ -54,7 +54,7 @@ def main_role_by_article(article: "ArticleWorkflow", user: Account) -> str:
         return constants.REVIEWER_ROLE
     if is_one_of_the_authors(article, user):
         return constants.AUTHOR_ROLE
-    if user.check_role(article.article.journal, constants.TYPESETTER_ROLE, staff_override=False):
+    if base_permissions.has_typesetter_role(article.article.journal, user):
         # Even if the user is not "the" typesetter of this article (yet?),
         # we consider his role wrt to the article to be that of a typesetter
         return constants.TYPESETTER_ROLE

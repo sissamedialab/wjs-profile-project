@@ -2392,8 +2392,31 @@ class MessageAttachmentDownloadView(AuthenticatedUserPassesTest, DetailView):
             return True
         return False
 
+    def _message_can_be_read_by_typesetter(self, user: Account, journal: Journal, message: Message) -> bool:
+        """
+        Check if the message can be read by a typesetter.
+
+        Typesetters (role-based, even if not assigned to the paper) can read only the EO notes
+        on the papers of the journal they are typesetter of, even if they are not actor/recipient.
+
+        :return: True if the message is an EO note on a paper of the journal and the user is a typesetter
+        """
+        if not base_permissions.has_typesetter_role(journal, user):
+            return False
+        target = message.target
+        return (
+            message.message_type == Message.MessageTypes.NOTE
+            and message.actor is not None
+            and base_permissions.has_eo_role(message.actor)
+            and isinstance(target, Article)
+            and target.journal == journal
+        )
+
     def test_func(self):
-        """The recipients and the actor of the message can download the file."""
+        """The recipients and the actor of the message can download the file.
+
+        Also admins, directors on the messages they can see, and typesetters on EO notes.
+        """
         user = self.request.user
         message = self.get_object()
         return (
@@ -2401,6 +2424,7 @@ class MessageAttachmentDownloadView(AuthenticatedUserPassesTest, DetailView):
             or user in message.recipients.all()
             or base_permissions.has_admin_role(self.request.journal, user)
             or self._message_can_be_read_by_director(user, self.request.journal, message)
+            or self._message_can_be_read_by_typesetter(user, self.request.journal, message)
         )
 
     def get(self, request, *args, **kwargs):
