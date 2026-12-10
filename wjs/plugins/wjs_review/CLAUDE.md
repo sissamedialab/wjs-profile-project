@@ -155,21 +155,44 @@ predicate refuses `ConfirmProductionReadiness` (`ValidationError`, for journals 
 path sends an empty affiliation. The wjapp import replay (`release_production_readiness_hold`) calls the transition
 directly and is deliberately not guarded. EO how-to: specs wiki page `Specifications/EO-incomplete-affiliation` (https://gitlab.sissamedialab.it/wjs/specs/-/wikis/Specifications/EO-incomplete-affiliation).
 
-**Visibility (`AttentionConditionQuerySet.visible_to`):** everybody sees their own rows. EO ACs are written for each
-EO person **and** for the EO system user (`get_eo_user`); EO people see the system user's rows only for
-`HAS_UNREAD_MESSAGE` (shared by the whole office), or when they have no displayable row of their own for that code
-(EO group members with no role on the journal, members added since the last evaluation). Such fallback rows are
-read-only for them.
+**EO ACs (wjs-help#207):** every AC of the "eo" role is a single row owned by the journal's EO system user
+(`get_eo_user`); `_get_users_for_role(article, "eo")` returns only that user, never the individual EO people. The
+office is treated as a whole. Dismissal is therefore **shared** for these rows and **personal** for everyone else.
+`AttentionCondition.dismissed_by` (migration 0027) records who dismissed the row (set on dismiss, cleared on restore,
+`SET_NULL` when the account is deleted); the attention panel shows "Dismissed by <name>" to everybody except the
+dismisser.
 
-**Dismissal (write path):** `logic.ToggleAttentionConditionDismissal` (owner only, not `HAS_UNREAD_MESSAGE`, only
-ACTIVE ↔ DISMISSED, `ValidationError` otherwise) ← `forms.ToggleAttentionConditionDismissalForm` ←
+**Visibility (`AttentionConditionQuerySet.visible_to`):** everybody sees their own rows. EO people also see the EO system user's
+rows of the article's journal on article pages, and of the current journal on listings (listings that span journals,
+e.g. the typesetter lists for EO, show only the current journal's shared EO ACs: known limitation accepted for
+wjs-help#207), with these rules: all of them for `HAS_UNREAD_MESSAGE`, and any other code only when they have no
+displayable row of their own with that code on the article. So an EO person who is also the paper's editor, a
+director or a typesetter keeps their personal row of that role in place of the shared copy.
+
+**Dismissal (write path):** `ac_service.can_toggle_dismissal(ac, user)` is the single permission check: the owner
+always may, and any EO person may toggle the EO system user's rows. `logic.ToggleAttentionConditionDismissal`
+(`dismiss` is an explicit target state, so a stale request is a no-op and never flips the row back; not
+`HAS_UNREAD_MESSAGE`; only ACTIVE <-> DISMISSED, `ValidationError` otherwise; row locked with `select_for_update`)
+<- `forms.ToggleAttentionConditionDismissalForm` (carries the `action` field: `dismiss` or `restore`) <-
 `ToggleAttentionConditionDismissalView` (`toggle-attention-condition`, POST, HTMX). The view re-renders
 `details/sections/attention_panel.html` (container `#attention-panel`), echoing the `show_all` POST value.
 
+**Cleanup of the old per-person EO rows:** before wjs-help#207, EO ACs were also written once per EO person. The
+one-shot command `cleanup_eo_attention_conditions [--dry-run]` (`ac_service.cleanup_personal_eo_acs`, returning an
+`EOCleanupResult`) **deletes** those rows (any status, EO codes, user other than the journal's EO system user),
+keeping a row only when the user's current role on the article (`compute_role_for_article`, normalised to a key role
+of `STATE_ROLE_AC_MAP`) maps the same code. Before deleting, it carries personal dismissals over: if an EO person had
+dismissed their copy and the shared row is still ACTIVE, the shared row becomes DISMISSED with the most recent
+dismisser as `dismissed_by` (an already dismissed shared row keeps its dismisser; a resolved one is left alone).
+It runs in one transaction and is idempotent. `get_eo_user` is get-or-create, so even a dry run may create a missing
+EO system account.
+
 **Read path:** `ac_service.ArticleAttentionConditions` (`active`, `dismissed`, `unread`, `has_active`, `has_any`,
-`legacy_message`; each normal AC carries `dismissible`), built by `get_article_attention_conditions()` or, for a page of a
-listing, `get_articles_attention_conditions()` (one query). Templates use the `article_attention_conditions` filter; listing
-views attach `_prefetched_attention_conditions` to the page's workflows, the detail view puts `attention` in the context.
+`legacy_message`; each normal AC carries `dismissible`, true for the user's own rows and, for EO people, the shared
+EO rows), built by `get_article_attention_conditions()` or, for a page of a listing,
+`get_articles_attention_conditions()` (one query). Templates use the `article_attention_conditions` filter; listing
+views attach `_prefetched_attention_conditions` to the page's workflows, the detail view puts `attention` in the
+context.
 The legacy single-message filter (`article_requires_attention_tt` + `_prefetched_acs`) is now used only for the
 row highlight and bold cells of the listings (`lists/elements/*/table_item.html`, `corresponding_author.html`) and
 in `details/sections/metadata.html`; `details/sections/attention.html` is no longer included anywhere. The listing

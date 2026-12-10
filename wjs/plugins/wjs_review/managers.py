@@ -453,17 +453,16 @@ class AttentionConditionQuerySet(models.QuerySet):
         """
         Return the attention conditions that the given user is entitled to see.
 
-        Everybody sees their own ACs. EO people see also some ACs of the EO system user:
+        Everybody sees their own ACs. EO people see also some ACs of the EO system user, which owns every AC
+        of the "eo" role (wjs-help#207), of the journal of ``obj``:
 
         - the unread-messages AC, which belongs to the editorial office as a whole (for EO it depends on the
           article's messages being flagged read_by_eo, not on who the recipient is);
         - any other AC only if they have no displayable row of their own with the same code on the same article.
 
-        EO ACs are written both for each EO person and for the EO system user (see ``ac_service.upsert_for_role``):
-        showing both would list every AC twice, and a dismissal (which is personal) would leave the shared copy
-        visible. The fallback covers the EO people who have no row of their own: the EO group members with no
-        role on the journal, and the ones added since the ACs were last evaluated (see wjs/specs#3272).
-        The EO system user's rows are read-only for them, since only the owner of an AC can dismiss it.
+        The "no displayable own row" condition prevents a duplicate when an EO person also holds a role
+        (director, editor, typesetter) that shares the code: the personal row wins.
+        EO people may dismiss and restore the EO system user's rows (see ``ac_service.can_toggle_dismissal``).
 
         :param user: the user looking at the attention conditions
         :type user: Account

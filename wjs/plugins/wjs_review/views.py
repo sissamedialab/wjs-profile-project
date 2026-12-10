@@ -2913,7 +2913,7 @@ class ToggleMessageReadByEOView(HtmxMixin, AuthenticatedUserPassesTest, UpdateVi
 
 
 class ToggleAttentionConditionDismissalView(HtmxMixin, AuthenticatedUserPassesTest, UpdateView):
-    """Let the user dismiss one of their attention conditions, or restore it, and re-render the attention panel."""
+    """Let the user dismiss or restore an attention condition they may toggle, and re-render the attention panel."""
 
     model = AttentionCondition
     form_class = ToggleAttentionConditionDismissalForm
@@ -2926,8 +2926,8 @@ class ToggleAttentionConditionDismissalView(HtmxMixin, AuthenticatedUserPassesTe
         self.object = get_object_or_404(AttentionCondition, pk=self.kwargs["ac_pk"], article=self.workflow.article)
 
     def test_func(self):
-        """User must be the one the attention condition belongs to."""
-        return self.object.user_id == self.request.user.pk
+        """User must be the owner of the attention condition, or an EO person for the shared EO ones."""
+        return ac_service.can_toggle_dismissal(self.object, self.request.user)
 
     def get_object(self, queryset=None):
         """Return the attention condition already loaded (and checked against the article) in load_initial."""
