@@ -165,6 +165,14 @@ states_when_article_is_considered_archived = [
     ArticleWorkflow.ReviewStates.NOT_SUITABLE,
     ArticleWorkflow.ReviewStates.PUBLISHED,
 ]
+# Papers closed with a negative decision or under appeal: the corresponding author and the editor-in-charge cannot
+# write to each other (see HandleMessage.blocked_recipients_for_actor).
+# https://gitlab.sissamedialab.it/wjs/specs/-/issues/3413
+BLOCKED_MESSAGING_STATES = (
+    ArticleWorkflow.ReviewStates.REJECTED,
+    ArticleWorkflow.ReviewStates.NOT_SUITABLE,
+    ArticleWorkflow.ReviewStates.UNDER_APPEAL,
+)
 states_when_correction_must_be_ignored = [
     ArticleWorkflow.ReviewStates.INCOMPLETE_SUBMISSION,
     ArticleWorkflow.ReviewStates.WITHDRAWN,
@@ -3394,11 +3402,52 @@ class HandleMessage:
             raise NotImplementedError("🦆")
 
     @staticmethod
+    def blocked_recipients_for_actor(actor: Account, article: Article) -> set[int]:
+        """Return the pks of the users that :py:param: actor cannot write to, on top of the role-based rules.
+
+        While the paper is in one of :py:data:`BLOCKED_MESSAGING_STATES` (Rejected, Not suitable, Under appeal), the
+        corresponding author and the editor-in-charge (the appeal editor during an appeal) cannot write to each other,
+        in either direction, whatever role gave them access (e.g. an editor-in-charge who is also a director).
+        EO is never affected. The rule is enabled per journal by
+        ``settings.WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS``.
+
+        See https://gitlab.sissamedialab.it/wjs/specs/-/issues/3413
+
+        :param actor: The user who wants to write a message.
+        :type actor: Account
+        :param article: The article the message is about.
+        :type article: Article
+        :return: The pks of the blocked recipients (empty when nothing is blocked).
+        :rtype: set[int]
+        """
+        block_conf = settings.WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS
+        if not block_conf.get(article.journal.code, block_conf[None]):
+            return set()
+        articleworkflow = article.articleworkflow
+        if articleworkflow.state not in BLOCKED_MESSAGING_STATES:
+            return set()
+        if permissions.has_eo_role_by_article(instance=articleworkflow, user=actor):
+            return set()
+        try:
+            current_editor = WjsEditorAssignment.objects.get_current(article).editor
+        except WjsEditorAssignment.DoesNotExist:
+            return set()
+        author = article.correspondence_author
+        if author and actor.pk == author.pk:
+            return {current_editor.pk}
+        if actor.pk == current_editor.pk and author:
+            return {author.pk}
+        return set()
+
+    @staticmethod
     def allowed_recipients_for_actor(actor: Account, article: Article) -> QuerySet[Account]:
         """Return the list of allowed recipients for the given actor.
 
         This method is used to build the queryset for the recipient ModelChoiceField in the MessageForm, and possibly
         other places.
+
+        The role-based recipients are reduced by :py:meth:`blocked_recipients_for_actor` (author / editor-in-charge on
+        closed papers, wjs/specs#3413).
         """
 
         def _get_directors(article_obj: Article) -> FlatValuesListIterable:
@@ -3590,8 +3639,9 @@ class HandleMessage:
                 users_pk.extend(_get_main_director(article))
             # current editor
             users_pk.extend(_get_current_editor(article))
-        # Exclude the current user from the recipients list. It can happen in case of overlapping roles.
-        users_pk = set(users_pk) - {actor.pk}
+        # Exclude the current user from the recipients list (it can happen in case of overlapping roles), and the
+        # recipients blocked by the paper's state (wjs/specs#3413).
+        users_pk = set(users_pk) - {actor.pk} - HandleMessage.blocked_recipients_for_actor(actor, article)
         return allowed_recipients.filter(pk__in=users_pk)
 
     @staticmethod

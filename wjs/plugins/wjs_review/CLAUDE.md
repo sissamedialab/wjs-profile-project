@@ -461,6 +461,15 @@ implemented in `users.py`.
   not only the assigned one — wjs/specs#3491) additionally see EO notes on every paper of the journal and can
   download their attachments; for a director-typesetter this wins over the authored-papers exclusion (EO notes
   only); a typesetter who is an author sees EO notes on their own paper (accepted: typesetters are staff).
+- **Who can write to whom**: `HandleMessage.allowed_recipients_for_actor(actor, article)` (`logic.py`) is the single
+  source of recipient rules (by role, EO system user always included). It feeds the recipient dropdown, `MessageForm`
+  validation, reply default recipients, `can_write_to()` and `HandleMessage.run`, so a new rule belongs there, not
+  in a view or template. On top of the role rules, `HandleMessage.blocked_recipients_for_actor()` removes the
+  corresponding author ↔ editor-in-charge pair (either direction, whatever role added them) while the paper is in
+  `BLOCKED_MESSAGING_STATES` (Rejected, Not suitable, Under appeal); EO is never blocked. Enabled per journal by
+  `settings.WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS` (off for JCOM/JCOMAL). The article messages page
+  hides "Reply" on messages from the same blocked users (`blocked_reply_actors` context var, computed once per page).
+  See wjs/specs#3413.
 - **`Reminder`** (`models.py:2129-2374`): generic-FK target (`ReviewAssignment`/`WjsEditorAssignment`/
   `Article`), `ReminderCodes` (fine-grained, numbered per occurrence, e.g.
   `REVIEWER_SHOULD_EVALUATE_ASSIGNMENT_1/2/3`) grouped into `ReminderClasses` families for escalation.

@@ -2213,7 +2213,7 @@ class ArticleMessages(HtmxMixin, BaseRelatedViewsMixin, FilterView):
         return kwargs
 
     def get_context_data(self, **kwargs):
-        """Add the article to the context."""
+        """Add the article, the mark-as-read forms and the actors whose messages get no "Reply" to the context."""
         context = super().get_context_data(**kwargs)
         context["workflow"] = self.article.articleworkflow
         context["article"] = self.article
@@ -2222,6 +2222,8 @@ class ArticleMessages(HtmxMixin, BaseRelatedViewsMixin, FilterView):
         forms_service = MarkAsReadForms(request=self.request, queryset=context["messages_list"])
         context["forms"] = forms_service.get_forms()
         context["eo_forms"] = forms_service.get_eo_forms()
+        # Computed once per page: "Reply" is hidden on messages by users the reader cannot write to (wjs/specs#3413)
+        context["blocked_reply_actors"] = HandleMessage.blocked_recipients_for_actor(self.request.user, self.article)
         # filter_url is used by the HTMX filter form in the template
         context["filter_url"] = self.request.path
         return context
