@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.1.22] - 2026-12-14
+
+- [specs#3389: As EO I need to ask the author to resubmit a held IoP submission ("Requires resubmission" flow)](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3389) — feat(wjs_review): hold new IoP submissions for the EO check (!1646)
+- [specs#3186: As EO I need to check and sometimes act on all newly submitted papers (IoP journals only)](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3186) — feat(wjs_review): hold new IoP submissions for the EO check (!1646)
+- [wjs-help#207: Create ACs for EO only for the EO user, not for all people with the EO role](https://gitlab.sissamedialab.it/wjs/wjs-help/-/work_items/207) — feat(wjs_review): hold new IoP submissions for the EO check (!1646)
+- [specs#3413: Authors should not be able to write to editor and vv. for papers in status "rejected", "Not suitable" and "Appeal open"](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3413) — feat(wjs_review): block author/editor-in-charge messages on closed papers (!1685)
+- [specs#3272: Implement AC dismissal](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3272) — feat(wjs_review): own EO attention conditions by the EO system user (!1670)
+- [wjs-help#207: Create ACs for EO only for the EO user, not for all people with the EO role](https://gitlab.sissamedialab.it/wjs/wjs-help/-/work_items/207) — feat(wjs_review): own EO attention conditions by the EO system user (!1670)
+- [specs#3447: Alex cannot dismiss ACs](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3447) — feat(wjs_review): own EO attention conditions by the EO system user (!1670)
+- [specs#3491: Make EO notes visible to typesetters](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3491) — feat(wjs_review): make EO notes visible to typesetters (!1686)
+
 ## [2.1.21] - 2026-12-10
 
 - Bump themes and submission dependencies
