@@ -37,8 +37,6 @@ from plugins.wjs_submission.correction.logic import ADDENDUM, ERRATUM
 from review.models import ReviewAssignment
 from typesetting.models import GalleyProofing
 
-from wjs.jcom_profile import permissions as base_permissions
-
 from . import conditions, permissions
 from .models import ArticleWorkflow, can_be_set_rfp_wrapper
 
@@ -1083,29 +1081,48 @@ class UnderAppeal(BaseState):
     ) + BaseState.article_actions
 
 
+def _get_release_held_submission_url(mode: str) -> Callable:
+    """Return a ``custom_get_url`` callable for the release action in the given mode (wjs/specs#3186)."""
+
+    def get_url(action: "ArticleAction", workflow: "ArticleWorkflow", user: Account) -> str:
+        return reverse("wjs_release_held_submission", kwargs={"pk": workflow.id, "mode": mode})
+
+    return get_url
+
+
 class PaperMightHaveIssues(BaseState):
-    """Paper might have issues"""
+    """Paper might have issues.
+
+    This state is for paper blocked by some automatic check between submission and assignment.
+
+    It's EO task to decide how to handle them (assigning either automatically or manually to an
+    editor, or block as not suitable).
+
+    Example usage: block of IoP papers on first submission
+    "Requires resubmission" is not offered: its flow for held papers is not defined yet (wjs/specs#3389).
+    """
 
     article_actions = (
         ArticleAction(
-            permission=base_permissions.has_eo_role,
-            name="requires resubmission",
-            label="Requires resubmission",
-            view_name="wjs_article_admin_decision",
-            querystring_params={"decision": ArticleWorkflow.Decisions.REQUIRES_RESUBMISSION},
+            permission=permissions.has_admin_or_any_director_role_by_article,
+            name="release held submission auto",
+            label="Release – assign editor automatically",
+            custom_get_url=_get_release_held_submission_url("auto"),
+            is_post=True,
         ),
         ArticleAction(
-            permission=base_permissions.has_eo_role,
+            permission=permissions.has_admin_or_any_director_role_by_article,
+            name="release held submission manual",
+            label="Release – select editor manually",
+            custom_get_url=_get_release_held_submission_url("manual"),
+            is_post=True,
+        ),
+        ArticleAction(
+            permission=permissions.has_admin_role_by_article,
             name="deems not suitable",
             label="Mark as not suitable",
             view_name="wjs_article_admin_decision",
             querystring_params={"decision": ArticleWorkflow.Decisions.NOT_SUITABLE},
-        ),
-        ArticleAction(
-            permission=base_permissions.has_eo_role,
-            name="deems issue unimportant",
-            label="Queue for review",
-            view_name="wjs_article_dispatch_assignment",
         ),
     ) + BaseState.article_actions
 

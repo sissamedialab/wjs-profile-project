@@ -1,5 +1,5 @@
 {% load django_bootstrap5 i18n wjs_articles wjs_review wjs_tags %}
-{% article_css_classes workflow as article_classes %}
+{% article_css_classes workflow request.user as article_classes %}
 {% with doi=article.get_doi pubid=article.get_pubid %}
   <div class="d-flex justify-content-between">
     <div class="d-flex align-items-center gap-3">
@@ -9,8 +9,8 @@
         {{ workflow }}
       </h1>
       {% if workflow|is_user_article_manager:request.user or workflow|is_user_article_author:request.user %}
-        <span class="badge {{ article_classes.state_css }}" title="{% translate "State" %}: {{ workflow.state_label }}">
-          {{ workflow.state_label }}<br>
+        <span class="badge {{ article_classes.state_css }}" title="{% translate "State" %}: {{ workflow|state_label_for:request.user }}">
+          {{ workflow|state_label_for:request.user }}<br>
           {% with status_date=workflow.article|get_status_date_label %}
             {% if status_date %}
               ({{ status_date }})

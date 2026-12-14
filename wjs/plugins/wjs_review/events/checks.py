@@ -1,3 +1,5 @@
+from plugins.wjs_submission import settings as wjs_submission_settings
+from plugins.wjs_submission.workflow import is_correction
 from submission import models as submission_models
 
 
@@ -33,3 +35,15 @@ def check_blacklisted_authors(article: submission_models.Article) -> bool:
 
     evaluate_blacklisted_author(article)
     return True
+
+
+def hold_iop_submission_for_eo_check(article: submission_models.Article) -> bool:
+    """Hold new submissions to IoP journals for the EO check (wjs/specs#3186).
+
+    Return False (i.e. fail the check, so the article goes to PAPER_MIGHT_HAVE_ISSUES) when the article belongs to
+    one of ``IOP_JOURNALS`` and is not a correction (erratum/addendum); True otherwise.
+
+    The setting is read at call time, so removing a journal from it stops holding its new submissions. Papers
+    already held are not affected.
+    """
+    return not (article.journal.code in wjs_submission_settings.IOP_JOURNALS and not is_correction(article))

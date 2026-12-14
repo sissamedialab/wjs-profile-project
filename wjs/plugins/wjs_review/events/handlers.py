@@ -78,7 +78,8 @@ def dispatch_checks(article: submission_models.Article) -> bool | None:
 
     If checks are successful, dispatch assignment to editor and return True is assignment is created, False otherwise.
 
-    If checks are unsuccessful, return None.
+    If checks are unsuccessful, assign the EO in charge (the paper waits for the EO in PAPER_MIGHT_HAVE_ISSUES) and
+    return None.
 
     :py:function:`wjs_review.events.handlers.dispatch_checks` run functions registered per journal in
     `settings.WJS_REVIEW_CHECK_FUNCTIONS`: if any fails, the whole check is considered failed.
@@ -91,6 +92,7 @@ def dispatch_checks(article: submission_models.Article) -> bool | None:
     for check_function in checks_functions:
         status = import_string(check_function)(article)
         if not status:
+            dispatch_eo_assignment(article=article)
             return None
 
     assignment = dispatch_assignment(article=article)

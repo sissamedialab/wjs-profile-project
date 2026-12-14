@@ -27,8 +27,10 @@
       {% endif %}
       <div class="d-flex justify-content-end mt-3">
         {% if message.message_type != messagetype_note %}
-          {% url "wjs_message_reply" pk=workflow.pk original_message_pk=message.pk as reply_url %}
-          <a class="btn btn-primary ms-1 btn-sm" href="{{ reply_url }}"><i class="bi bi-arrow-90deg-left"></i> {% translate "Reply" %}</a>
+          {% if message.actor_id not in blocked_reply_actors %}
+            {% url "wjs_message_reply" pk=workflow.pk original_message_pk=message.pk as reply_url %}
+            <a class="btn btn-primary ms-1 btn-sm" href="{{ reply_url }}"><i class="bi bi-arrow-90deg-left"></i> {% translate "Reply" %}</a>
+          {% endif %}
         {% else %}
           {% url "wjs_message_note_edit" pk=workflow.pk original_message_pk=message.pk as edit_note_url %}
           <a class="btn btn-primary ms-1 btn-sm" href="{{ edit_note_url }}"><i class="bi bi-pen"></i> {% translate "Edit" %}</a>

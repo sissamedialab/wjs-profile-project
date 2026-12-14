@@ -1,7 +1,7 @@
 {% load i18n %}
 {% comment %}
   Attention panel: active, dismissed and unread ACs, with the dismiss/restore toggle.
-  Context: workflow, attention (ac_service.ArticleAttention), show_all (bool), form (optional, after a toggle).
+  Context: workflow, attention (ac_service.ArticleAttentionConditions), show_all (bool), form (optional, after a toggle).
   It is the target of the toggle-attention-condition HTMX swap: after a toggle (a POST) the panel is rendered
   open, and show_all keeps the dismissed list open if it was.
 {% endcomment %}
@@ -43,7 +43,7 @@
                               hx-post="{% url "toggle-attention-condition" workflow.pk ac.pk %}"
                               hx-target="#attention-panel"
                               hx-swap="outerHTML"
-                              hx-vals='js:{show_all: document.getElementById("collapse-dismissed-attention")?.classList.contains("show") ? "1" : "0"}'>
+                              hx-vals='js:{show_all: document.getElementById("collapse-dismissed-attention")?.classList.contains("show") ? "1" : "0", action: "dismiss"}'>
                         {% translate "Dismiss" %}
                       </button>
                     {% endif %}
@@ -70,14 +70,19 @@
                   <ul class="list-unstyled text-body-secondary mt-2 mb-0">
                     {% for ac in attention.dismissed %}
                       <li class="d-flex justify-content-between align-items-center mb-3">
-                        <span>{{ ac.message }}</span>
+                        <span>
+                          {{ ac.message }}
+                          {% if ac.dismissed_by and ac.dismissed_by_id != request.user.pk %}
+                            <small class="d-block">{% blocktranslate with name=ac.dismissed_by.full_name %}Dismissed by {{ name }}{% endblocktranslate %}</small>
+                          {% endif %}
+                        </span>
                         {% if ac.dismissible %}
                           <button type="button"
                                   class="btn btn-sm btn-outline-secondary ms-2"
                                   hx-post="{% url "toggle-attention-condition" workflow.pk ac.pk %}"
                                   hx-target="#attention-panel"
                                   hx-swap="outerHTML"
-                                  hx-vals='{"show_all": "1"}'>
+                                  hx-vals='{"show_all": "1", "action": "restore"}'>
                             {% translate "Restore" %}
                           </button>
                         {% endif %}

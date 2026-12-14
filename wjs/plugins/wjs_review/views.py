@@ -131,11 +131,11 @@ from .forms import (
     WithdrawPreprintForm,
 )
 from .logic import (
-    AdminActions,
     BaseConvertLatexReport,
     ConvertEditorLatexReport,
     ConvertReviewerLatexReport,
     HandleMessage,
+    ReleaseHeldSubmission,
     YakuninPDFGenerationError,
     YakuninPDFGenerationWarnings,
     YakuninRequestError,
@@ -1850,27 +1850,30 @@ class AssignEoToArticle(HtmxMixin, AuthenticatedUserPassesTest, UpdateView):
         return kwargs
 
 
-class ArticleAdminDispatchAssignment(AuthenticatedUserPassesTest, View):
-    model = ArticleWorkflow
+class ReleaseHeldSubmissionView(AuthenticatedUserPassesTest, View):
+    """EO or director releases a new submission held for the EO check (wjs/specs#3186). POST only."""
 
-    def test_func(self):
-        """Verify that only staff can access."""
-        return base_permissions.has_eo_role(self.request.user)
+    model = ArticleWorkflow
+    http_method_names = ["post"]
 
     def load_initial(self, request, *args, **kwargs):
-        """Set current article on object for convenience."""
         super().load_initial(request, *args, **kwargs)
-        self.articleworkflow = get_object_or_404(self.model, pk=self.kwargs["pk"])
+        self.object = get_object_or_404(self.model, pk=self.kwargs["pk"])
 
-    def get(self, *args, **kwargs):
-        """Dispatch the assignment."""
-        AdminActions(
-            workflow=self.articleworkflow,
-            request=self.request,
-            user=self.request.user,
-            decision="dispatch",
-        ).run()
-        return HttpResponseRedirect(reverse("wjs_article_details", args=(self.articleworkflow.id,)))
+    def test_func(self):
+        """Only EO/staff and directors (not authors of the paper) can release it."""
+        return permissions.has_admin_or_any_director_role_by_article(self.object, self.request.user)
+
+    def post(self, request, *args, **kwargs):
+        try:
+            ReleaseHeldSubmission(
+                workflow=self.object, user=request.user, request=request, mode=self.kwargs["mode"]
+            ).run()
+        except ValueError as e:
+            messages.error(request, str(e))
+        else:
+            messages.success(request, _("Paper released."))
+        return HttpResponseRedirect(reverse("wjs_article_details", kwargs={"pk": self.object.pk}))
 
 
 class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
@@ -1922,6 +1925,18 @@ class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
             ),
         ]
 
+    def _tex_report_allowed(self) -> bool:
+        """Tell if the decision report can be written in LaTeX and converted to PDF.
+
+        The conversion needs the current editor assignment: papers that never reached an editor (e.g. new
+        submissions held for the EO check, wjs/specs#3186) keep a plain-text report.
+        """
+        if get_setting(
+            setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
+        ).value not in ["tex", "tex+text"]:
+            return False
+        return WjsEditorAssignment.objects.filter(article=self.object.article).exists()
+
     def form_valid(self, form):
         """
         Executed when DecisionForm is valid
@@ -1929,9 +1944,7 @@ class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
         Even if the form is valid, checks in logic.HandleDecision -called by form.save- may fail as well.
         """
         try:
-            if get_setting(
-                setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
-            ).value in ["tex", "tex+text"] and form.cleaned_data.get("decision_editor_report", None):
+            if self._tex_report_allowed() and form.cleaned_data.get("decision_editor_report", None):
                 assignment = WjsEditorAssignment.objects.get_current(self.object.article.articleworkflow)
                 client = ConvertEditorLatexReport(
                     report_text=form.cleaned_data.get("decision_editor_report"), instance=assignment
@@ -1962,9 +1975,7 @@ class ArticleAdminDecision(BaseRelatedViewsMixin, UpdateView):
         context = super().get_context_data(**kwargs)
         context["submitted_reviews"] = self.submitted_reviews
         context["form_fields"] = get_report_form(self.object.article.journal.code)(journal=self.request.journal).fields
-        context["tex_review_allowed"] = get_setting(
-            setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
-        ).value in ["tex", "tex+text"]
+        context["tex_review_allowed"] = self._tex_report_allowed()
         context["richtext_review_allowed"] = get_setting(
             setting_group_name="wjs_review", setting_name="reviewer_report_type", journal=self.request.journal
         ).value in ["rich_text", "tex+text"]
@@ -2213,7 +2224,7 @@ class ArticleMessages(HtmxMixin, BaseRelatedViewsMixin, FilterView):
         return kwargs
 
     def get_context_data(self, **kwargs):
-        """Add the article to the context."""
+        """Add the article, the mark-as-read forms and the actors whose messages get no "Reply" to the context."""
         context = super().get_context_data(**kwargs)
         context["workflow"] = self.article.articleworkflow
         context["article"] = self.article
@@ -2222,6 +2233,8 @@ class ArticleMessages(HtmxMixin, BaseRelatedViewsMixin, FilterView):
         forms_service = MarkAsReadForms(request=self.request, queryset=context["messages_list"])
         context["forms"] = forms_service.get_forms()
         context["eo_forms"] = forms_service.get_eo_forms()
+        # Computed once per page: "Reply" is hidden on messages by users the reader cannot write to (wjs/specs#3413)
+        context["blocked_reply_actors"] = HandleMessage.blocked_recipients_for_actor(self.request.user, self.article)
         # filter_url is used by the HTMX filter form in the template
         context["filter_url"] = self.request.path
         return context
@@ -2392,8 +2405,31 @@ class MessageAttachmentDownloadView(AuthenticatedUserPassesTest, DetailView):
             return True
         return False
 
+    def _message_can_be_read_by_typesetter(self, user: Account, journal: Journal, message: Message) -> bool:
+        """
+        Check if the message can be read by a typesetter.
+
+        Typesetters (role-based, even if not assigned to the paper) can read only the EO notes
+        on the papers of the journal they are typesetter of, even if they are not actor/recipient.
+
+        :return: True if the message is an EO note on a paper of the journal and the user is a typesetter
+        """
+        if not base_permissions.has_typesetter_role(journal, user):
+            return False
+        target = message.target
+        return (
+            message.message_type == Message.MessageTypes.NOTE
+            and message.actor is not None
+            and base_permissions.has_eo_role(message.actor)
+            and isinstance(target, Article)
+            and target.journal == journal
+        )
+
     def test_func(self):
-        """The recipients and the actor of the message can download the file."""
+        """The recipients and the actor of the message can download the file.
+
+        Also admins, directors on the messages they can see, and typesetters on EO notes.
+        """
         user = self.request.user
         message = self.get_object()
         return (
@@ -2401,6 +2437,7 @@ class MessageAttachmentDownloadView(AuthenticatedUserPassesTest, DetailView):
             or user in message.recipients.all()
             or base_permissions.has_admin_role(self.request.journal, user)
             or self._message_can_be_read_by_director(user, self.request.journal, message)
+            or self._message_can_be_read_by_typesetter(user, self.request.journal, message)
         )
 
     def get(self, request, *args, **kwargs):
@@ -2889,7 +2926,7 @@ class ToggleMessageReadByEOView(HtmxMixin, AuthenticatedUserPassesTest, UpdateVi
 
 
 class ToggleAttentionConditionDismissalView(HtmxMixin, AuthenticatedUserPassesTest, UpdateView):
-    """Let the user dismiss one of their attention conditions, or restore it, and re-render the attention panel."""
+    """Let the user dismiss or restore an attention condition they may toggle, and re-render the attention panel."""
 
     model = AttentionCondition
     form_class = ToggleAttentionConditionDismissalForm
@@ -2902,8 +2939,8 @@ class ToggleAttentionConditionDismissalView(HtmxMixin, AuthenticatedUserPassesTe
         self.object = get_object_or_404(AttentionCondition, pk=self.kwargs["ac_pk"], article=self.workflow.article)
 
     def test_func(self):
-        """User must be the one the attention condition belongs to."""
-        return self.object.user_id == self.request.user.pk
+        """User must be the owner of the attention condition, or an EO person for the shared EO ones."""
+        return ac_service.can_toggle_dismissal(self.object, self.request.user)
 
     def get_object(self, queryset=None):
         """Return the attention condition already loaded (and checked against the article) in load_initial."""
@@ -4490,9 +4527,15 @@ class ConvertLatexEditorReportView(BaseConvertLatexReportView):
     def setup(self, request, *args, **kwargs):
         super().setup(request, *args, **kwargs)
         workflow = ArticleWorkflow.objects.get(pk=kwargs["workflow_id"])
-        self.assignment = WjsEditorAssignment.objects.get_current(workflow)
+        try:
+            self.assignment = WjsEditorAssignment.objects.get_current(workflow)
+        except WjsEditorAssignment.DoesNotExist:
+            # No editor yet (e.g. a new submission held for the EO check, wjs/specs#3186): nothing to convert.
+            self.assignment = None
 
     def test_func(self):
+        if self.assignment is None:
+            return False
         return permissions.is_article_editor_or_eo(self.assignment.article.articleworkflow, self.request.user)
 
 

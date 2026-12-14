@@ -1783,6 +1783,39 @@ def test_dismissed_resolved_then_retriggered_is_active(assigned_article: Article
     assert ac.status == AttentionCondition.Status.ACTIVE, "The re-triggered AC should be active"
 
 
+@pytest.mark.django_db
+def test_upsert_keeps_dismissed_by_while_dismissed(assigned_article: Article, eo_user: JCOMProfile):
+    article = assigned_article
+    ac = ac_service.upsert_ac(article, eo_user.janeway_account, ac_service.EDITOR_IS_LATE, "Late")
+    AttentionCondition.objects.filter(pk=ac.pk).update(
+        status=AttentionCondition.Status.DISMISSED,
+        dismissed_by=eo_user.janeway_account,
+    )
+
+    ac = ac_service.upsert_ac(article, eo_user.janeway_account, ac_service.EDITOR_IS_LATE, "Late by 2 days")
+
+    assert ac.status == AttentionCondition.Status.DISMISSED
+    assert ac.dismissed_by_id == eo_user.janeway_account.pk, "A dismissal still in force keeps its author"
+
+
+@pytest.mark.django_db
+def test_reraised_ac_clears_dismissed_by(assigned_article: Article, eo_user: JCOMProfile):
+    """A resolved AC raised again is a fresh, active AC with nobody as dismisser."""
+    article = assigned_article
+    ac = ac_service.upsert_ac(article, eo_user.janeway_account, ac_service.EDITOR_IS_LATE, "Late")
+    AttentionCondition.objects.filter(pk=ac.pk).update(
+        status=AttentionCondition.Status.DISMISSED,
+        dismissed_by=eo_user.janeway_account,
+    )
+    ac_service.resolve_ac(article, eo_user.janeway_account, ac_service.EDITOR_IS_LATE)
+
+    ac = ac_service.upsert_ac(article, eo_user.janeway_account, ac_service.EDITOR_IS_LATE, "Late again")
+    ac.refresh_from_db()
+
+    assert ac.status == AttentionCondition.Status.ACTIVE
+    assert ac.dismissed_by is None, "A re-raised AC must not carry the old dismisser"
+
+
 @pytest.mark.parametrize(
     "resolver",
     (
@@ -1847,17 +1880,40 @@ def _visible_rows(article: Article, user: JCOMProfile, code: str) -> list[Attent
 
 
 @pytest.mark.django_db
-def test_eo_member_sees_each_normal_ac_once(
+def test_eo_ac_is_written_only_for_the_eo_system_user(
     assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
 ):
-    """An EO member sees their own copy of an EO AC, not also the EO system user's one."""
+    """An AC for the "eo" role is stored once, on the EO system user, not for each EO person."""
     article = assigned_article
     eo_human = _create_eo_human(create_jcom_user, eo_group, journal)
+    eo_without_role = create_jcom_user("eo_without_role")
+    eo_without_role.groups.add(eo_group)
+
     ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")
 
-    rows = _visible_rows(article, eo_human, ac_service.EDITOR_IS_LATE)
+    owners = set(
+        AttentionCondition.objects.filter(article=article, code=ac_service.EDITOR_IS_LATE).values_list(
+            "user_id", flat=True
+        )
+    )
+    assert owners == {get_eo_user(article).pk}, "Only the EO system user should own the EO AC"
+    assert eo_human.janeway_account.pk not in owners
 
-    assert [row.user for row in rows] == [eo_human.janeway_account], "The EO member should see only their own row"
+
+@pytest.mark.django_db
+def test_listing_without_journal_shows_only_own_acs(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
+):
+    """With no journal (press-level page) an EO person gets only their own ACs, none of them shared."""
+    article = assigned_article
+    eo_human = _create_eo_human(create_jcom_user, eo_group, journal)
+    ac_service.upsert_ac(article, get_eo_user(article), ac_service.HAS_UNREAD_MESSAGE, "Unread")
+
+    result = ac_service.get_articles_attention_conditions([article.pk], eo_human.janeway_account, None)
+
+    assert article.pk in result, "The article should be in the result"
+    acs = result[article.pk]
+    assert not acs.active and not acs.dismissed and acs.unread is None, "No shared EO AC without a journal"
 
 
 @pytest.mark.django_db
@@ -1873,42 +1929,97 @@ def test_eo_member_still_sees_shared_unread_ac(
 
 
 @pytest.mark.django_db
-def test_eo_dismissal_is_personal(
+def test_eo_dismissal_is_shared(
     assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
 ):
-    """An EO member dismissing an AC does not dismiss it for the other EO members."""
+    """One EO person dismisses the shared AC; another EO person sees it dismissed, by the first one."""
     article = assigned_article
     eo_1 = _create_eo_human(create_jcom_user, eo_group, journal)
     eo_2 = create_jcom_user("eo_human_2")
     eo_2.groups.add(eo_group)
-    eo_2.add_account_role(constants.SECTION_EDITOR_ROLE, journal)
-    ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")
-    _dismiss(AttentionCondition.objects.get(article=article, user=eo_1, code=ac_service.EDITOR_IS_LATE))
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
 
-    rows_1 = _visible_rows(article, eo_1, ac_service.EDITOR_IS_LATE)
+    ToggleAttentionConditionDismissal(attention_condition=ac, user=eo_1.janeway_account, dismiss=True).run()
+
     rows_2 = _visible_rows(article, eo_2, ac_service.EDITOR_IS_LATE)
-
-    assert [(row.user, row.status) for row in rows_1] == [
-        (eo_1.janeway_account, AttentionCondition.Status.DISMISSED)
-    ], "EO 1 should see only their own, dismissed, row"
-    assert [(row.user, row.status) for row in rows_2] == [
-        (eo_2.janeway_account, AttentionCondition.Status.ACTIVE)
-    ], "EO 2 should still see their own row as active"
+    assert [(r.user_id, r.status, r.dismissed_by_id) for r in rows_2] == [
+        (get_eo_user(article).pk, AttentionCondition.Status.DISMISSED, eo_1.janeway_account.pk)
+    ], "The other EO person should see the shared AC dismissed, by the first one"
 
 
 @pytest.mark.django_db
-def test_eo_without_personal_row_sees_system_row_read_only(
-    assigned_article: Article, create_jcom_user: Callable, eo_group: Group
+def test_any_eo_person_can_restore_a_shared_ac(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
 ):
-    """An EO member with no row of their own (no role on the journal) falls back to the EO system user's row."""
+    """One EO person dismisses the shared AC, another restores it: it is active again, with no dismissed_by."""
     article = assigned_article
+    eo_1 = _create_eo_human(create_jcom_user, eo_group, journal)
+    eo_2 = create_jcom_user("eo_human_2")
+    eo_2.groups.add(eo_group)
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+    ToggleAttentionConditionDismissal(attention_condition=ac, user=eo_1.janeway_account, dismiss=True).run()
+
+    ToggleAttentionConditionDismissal(attention_condition=ac, user=eo_2.janeway_account, dismiss=False).run()
+
+    ac.refresh_from_db()
+    assert ac.status == AttentionCondition.Status.ACTIVE, "The second EO person should restore the AC"
+    assert ac.dismissed_by is None, "A restored AC should have no dismissed_by"
+
+
+@pytest.mark.django_db
+def test_stale_dismiss_is_a_no_op(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
+):
+    """A second "dismiss" on an already dismissed AC keeps it dismissed, by the first person."""
+    article = assigned_article
+    eo_1 = _create_eo_human(create_jcom_user, eo_group, journal)
+    eo_2 = create_jcom_user("eo_human_2")
+    eo_2.groups.add(eo_group)
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+    ToggleAttentionConditionDismissal(attention_condition=ac, user=eo_1.janeway_account, dismiss=True).run()
+
+    ToggleAttentionConditionDismissal(attention_condition=ac, user=eo_2.janeway_account, dismiss=True).run()
+
+    ac.refresh_from_db()
+    assert ac.status == AttentionCondition.Status.DISMISSED, "A stale dismiss should not restore the AC"
+    assert ac.dismissed_by == eo_1.janeway_account, "A stale dismiss should keep the first person as dismissed_by"
+
+
+@pytest.mark.django_db
+def test_eo_system_user_ac_is_dismissible_for_every_eo_person(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
+):
+    """An EO person with a role and one without both see the shared AC once, dismissible."""
+    article = assigned_article
+    eo_human = _create_eo_human(create_jcom_user, eo_group, journal)
     eo_without_role = create_jcom_user("eo_without_role")
     eo_without_role.groups.add(eo_group)
     ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")
 
-    rows = _visible_rows(article, eo_without_role, ac_service.EDITOR_IS_LATE)
+    for eo_person in (eo_human, eo_without_role):
+        rows = _visible_rows(article, eo_person, ac_service.EDITOR_IS_LATE)
+        assert [row.user for row in rows] == [get_eo_user(article)], "The shared row should be shown, once"
+        active = ac_service.get_article_attention_conditions(article, eo_person).active
+        assert [(ac.code, ac.dismissible) for ac in active] == [
+            (ac_service.EDITOR_IS_LATE, True)
+        ], "The shared row should be dismissible"
+        batch = ac_service.get_articles_attention_conditions([article.pk], eo_person, journal)[article.pk].active
+        assert [ac.dismissible for ac in batch] == [True], "The batch path should agree"
 
-    assert [row.user for row in rows] == [get_eo_user(article)], "The EO system user's row should be shown, once"
+
+@pytest.mark.django_db
+def test_non_eo_user_cannot_toggle_a_shared_ac(assigned_article: Article):
+    """The editor of the paper cannot dismiss the EO system user's AC."""
+    article = assigned_article
+    editor = WjsEditorAssignment.objects.get_current(article).editor
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+
+    assert not ac_service.can_toggle_dismissal(ac, editor), "A non-EO user should not toggle a shared AC"
+    with pytest.raises(ValidationError):
+        ToggleAttentionConditionDismissal(attention_condition=ac, user=editor, dismiss=True).run()
+
+    ac.refresh_from_db()
+    assert ac.status == AttentionCondition.Status.ACTIVE, "A rejected toggle should not change the status"
 
 
 # ---------------------------------------------------------------------------
@@ -1923,11 +2034,11 @@ def test_toggle_dismissal_flips_active_and_dismissed(assigned_article: Article):
     editor = WjsEditorAssignment.objects.get_current(article).editor
     ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
 
-    dismissed = ToggleAttentionConditionDismissal(attention_condition=ac, user=editor).run()
-    assert dismissed.status == AttentionCondition.Status.DISMISSED, "The first toggle should dismiss the AC"
+    dismissed = ToggleAttentionConditionDismissal(attention_condition=ac, user=editor, dismiss=True).run()
+    assert dismissed.status == AttentionCondition.Status.DISMISSED, "Dismissing should dismiss the AC"
 
-    restored = ToggleAttentionConditionDismissal(attention_condition=ac, user=editor).run()
-    assert restored.status == AttentionCondition.Status.ACTIVE, "The second toggle should restore the AC"
+    restored = ToggleAttentionConditionDismissal(attention_condition=ac, user=editor, dismiss=False).run()
+    assert restored.status == AttentionCondition.Status.ACTIVE, "Restoring should restore the AC"
     ac.refresh_from_db()
     assert ac.status == AttentionCondition.Status.ACTIVE, "The status should be stored"
 
@@ -1949,10 +2060,23 @@ def test_toggle_dismissal_rejects(assigned_article: Article, case: str):
     status_before = ac.status
 
     with pytest.raises(ValidationError):
-        ToggleAttentionConditionDismissal(attention_condition=ac, user=user).run()
+        ToggleAttentionConditionDismissal(attention_condition=ac, user=user, dismiss=True).run()
 
     ac.refresh_from_db()
     assert ac.status == status_before, f"A rejected toggle ({case}) should not change the status"
+
+
+@pytest.mark.django_db
+def test_toggle_form_requires_action(assigned_article: Article):
+    """The form needs an explicit action."""
+    article = assigned_article
+    editor = WjsEditorAssignment.objects.get_current(article).editor
+    ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
+
+    form = ToggleAttentionConditionDismissalForm(data={}, instance=ac, user=editor)
+
+    assert not form.is_valid(), "A form without an action should be invalid"
+    assert form.non_field_errors(), "The missing action should be reported as a non-field error"
 
 
 @pytest.mark.django_db
@@ -1961,7 +2085,7 @@ def test_toggle_dismissal_form_adds_non_field_error(assigned_article: Article):
     article = assigned_article
     editor = WjsEditorAssignment.objects.get_current(article).editor
     ac = ac_service.upsert_ac(article, editor, ac_service.HAS_UNREAD_MESSAGE, "Unread")
-    form = ToggleAttentionConditionDismissalForm(data={}, instance=ac, user=editor)
+    form = ToggleAttentionConditionDismissalForm(data={"action": "dismiss"}, instance=ac, user=editor)
     assert form.is_valid(), f"Unexpected form errors: {form.errors}"
 
     with pytest.raises(ValidationError):
@@ -2004,28 +2128,6 @@ def test_article_attention_splits_active_dismissed_unread(assigned_article: Arti
     assert not attention.has_active, "Only dismissed ACs left: nothing active"
     assert attention.has_any, "Dismissed ACs are still displayable"
     assert attention.legacy_message == "", "Dismissed ACs are not shown by the legacy display"
-
-
-@pytest.mark.django_db
-def test_article_attention_marks_fallback_rows_not_dismissible(
-    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, journal: Journal
-):
-    """Only the owner of an AC can dismiss it: the EO system user's rows are read-only for EO people."""
-    article = assigned_article
-    eo_human = _create_eo_human(create_jcom_user, eo_group, journal)
-    eo_without_role = create_jcom_user("eo_without_role")
-    eo_without_role.groups.add(eo_group)
-    ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")
-
-    own = ac_service.get_article_attention_conditions(article, eo_human).active
-    fallback = ac_service.get_article_attention_conditions(article, eo_without_role).active
-
-    assert [(ac.code, ac.dismissible) for ac in own] == [
-        (ac_service.EDITOR_IS_LATE, True)
-    ], "An EO member can dismiss their own row"
-    assert [(ac.code, ac.dismissible) for ac in fallback] == [
-        (ac_service.EDITOR_IS_LATE, False)
-    ], "The EO system user's row is read-only"
 
 
 @pytest.mark.django_db
@@ -2164,7 +2266,7 @@ def test_toggle_view_dismisses_and_restores(assigned_article: Article, client: C
     ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
     client.force_login(editor)
 
-    response = client.post(_toggle_url(article, ac))
+    response = client.post(_toggle_url(article, ac), {"action": "dismiss"})
     ac.refresh_from_db()
     assert response.status_code == 200
     assert ac.status == AttentionCondition.Status.DISMISSED, "The first POST should dismiss the AC"
@@ -2172,10 +2274,26 @@ def test_toggle_view_dismisses_and_restores(assigned_article: Article, client: C
     assert 'id="attention-panel"' in content, "The response should be the panel"
     assert "Reviewer is late" in content, "The dismissed AC should still be listed in the panel"
 
-    response = client.post(_toggle_url(article, ac))
+    response = client.post(_toggle_url(article, ac), {"action": "restore"})
     ac.refresh_from_db()
     assert response.status_code == 200
     assert ac.status == AttentionCondition.Status.ACTIVE, "The second POST should restore the AC"
+
+
+@pytest.mark.django_db
+def test_toggle_view_without_action_shows_an_error(assigned_article: Article, client: Client):
+    """A stale page posting without an action gets a visible message in the panel, and nothing changes."""
+    article = assigned_article
+    editor = WjsEditorAssignment.objects.get_current(article).editor
+    ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
+    client.force_login(editor)
+
+    response = client.post(_toggle_url(article, ac), {})
+
+    ac.refresh_from_db()
+    assert response.status_code == 200
+    assert "This page is out of date: reload it and try again." in response.content.decode()
+    assert ac.status == AttentionCondition.Status.ACTIVE, "A toggle without action should not change the status"
 
 
 @pytest.mark.django_db
@@ -2197,16 +2315,54 @@ def test_toggle_view_rejects_foreign_or_mismatched_ac(
     other_ac = ac_service.upsert_ac(other_article, editor, ac_service.REVIEWER_LATE, "Elsewhere")
 
     client.force_login(article.correspondence_author)
-    assert client.post(_toggle_url(article, ac)).status_code == 403, "Someone else's AC should be forbidden"
+    assert (
+        client.post(_toggle_url(article, ac), {"action": "dismiss"}).status_code == 403
+    ), "Someone else's AC should be forbidden"
 
     client.force_login(editor)
     mismatched = reverse("toggle-attention-condition", args=(article.articleworkflow.pk, other_ac.pk))
-    assert client.post(mismatched).status_code == 404, "An AC of another article should not be found"
+    assert (
+        client.post(mismatched, {"action": "dismiss"}).status_code == 404
+    ), "An AC of another article should not be found"
     assert client.get(_toggle_url(article, ac)).status_code == 405, "Only POST should be allowed"
 
     for attention_condition in (ac, other_ac):
         attention_condition.refresh_from_db()
         assert attention_condition.status == AttentionCondition.Status.ACTIVE, "No AC should have changed"
+
+
+@pytest.mark.django_db
+def test_toggle_view_forbids_non_eo_on_shared_ac(assigned_article: Article, client: Client):
+    """The editor of the paper gets a 403 when dismissing the EO system user's AC."""
+    article = assigned_article
+    editor = WjsEditorAssignment.objects.get_current(article).editor
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+    client.force_login(editor)
+
+    response = client.post(_toggle_url(article, ac), {"action": "dismiss"})
+
+    ac.refresh_from_db()
+    assert response.status_code == 403, "A non-EO user should be forbidden"
+    assert ac.status == AttentionCondition.Status.ACTIVE, "The AC should not change"
+
+
+@pytest.mark.django_db
+def test_toggle_view_lets_eo_person_dismiss_shared_ac(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, client: Client
+):
+    """An EO person without a role on the journal can dismiss the shared AC."""
+    article = assigned_article
+    eo_without_role = create_jcom_user("eo_without_role")
+    eo_without_role.groups.add(eo_group)
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+    client.force_login(eo_without_role.janeway_account)
+
+    response = client.post(_toggle_url(article, ac), {"action": "dismiss"})
+
+    ac.refresh_from_db()
+    assert response.status_code == 200
+    assert ac.status == AttentionCondition.Status.DISMISSED, "The EO person should dismiss the shared AC"
+    assert ac.dismissed_by == eo_without_role.janeway_account, "The EO person should be recorded"
 
 
 @pytest.mark.django_db
@@ -2217,7 +2373,7 @@ def test_toggle_view_unread_ac_renders_error(assigned_article: Article, client: 
     ac = ac_service.upsert_ac(article, editor, ac_service.HAS_UNREAD_MESSAGE, "Unread")
     client.force_login(editor)
 
-    response = client.post(_toggle_url(article, ac))
+    response = client.post(_toggle_url(article, ac), {"action": "dismiss"})
 
     ac.refresh_from_db()
     assert response.status_code == 200
@@ -2233,8 +2389,12 @@ def test_toggle_view_echoes_show_all(assigned_article: Article, client: Client):
     ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
     client.force_login(editor)
 
-    assert client.post(_toggle_url(article, ac), data={"show_all": "1"}).context["show_all"] is True, "Echoed"
-    assert client.post(_toggle_url(article, ac)).context["show_all"] is False, "Off by default"
+    assert (
+        client.post(_toggle_url(article, ac), data={"show_all": "1", "action": "dismiss"}).context["show_all"] is True
+    ), "Echoed"
+    assert (
+        client.post(_toggle_url(article, ac), data={"action": "restore"}).context["show_all"] is False
+    ), "Off by default"
 
 
 @pytest.mark.django_db
@@ -2308,3 +2468,116 @@ def test_dismissed_author_proofing_late_survives_a_second_proofing(stage_proofin
     assert set(rows.values_list("status", flat=True)) == {
         AttentionCondition.Status.DISMISSED
     }, "The dismissals should survive the re-evaluation"
+
+
+# ---------------------------------------------------------------------------
+# Dismissal: read path and "Dismissed by" label
+# ---------------------------------------------------------------------------
+
+
+def _details_url(article: Article) -> str:
+    """Return the URL of the article status page, which includes the attention panel."""
+    return reverse("wjs_article_details", args=(article.articleworkflow.pk,))
+
+
+@pytest.mark.django_db
+def test_eo_director_sees_shared_code_once(assigned_article: Article, eo_group: Group, director: JCOMProfile):
+    """An EO person who is also director sees EDITOR_NOT_SELECTED once, as their own row."""
+    article = assigned_article
+    director.groups.add(eo_group)
+    ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_NOT_SELECTED, "Editor has not been selected")
+    ac_service.upsert_for_role(article, "director", ac_service.EDITOR_NOT_SELECTED, "Editor has not been selected")
+
+    rows = _visible_rows(article, director, ac_service.EDITOR_NOT_SELECTED)
+    assert [r.user_id for r in rows] == [director.janeway_account.pk], "Only the personal row should be visible"
+    attention = ac_service.get_article_attention_conditions(article, director.janeway_account)
+    assert [ac.code for ac in attention.active] == [ac_service.EDITOR_NOT_SELECTED], "Shown once in the panel"
+
+
+@pytest.mark.django_db
+def test_panel_shows_who_dismissed_a_shared_ac(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, client: Client
+):
+    """Another EO person sees who dismissed the shared AC; the dismisser does not see the label."""
+    article = assigned_article
+    eo_1 = create_jcom_user("eo_dismisser")
+    eo_2 = create_jcom_user("eo_observer")
+    eo_1.groups.add(eo_group)
+    eo_2.groups.add(eo_group)
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+    client.force_login(eo_1.janeway_account)
+    assert client.post(_toggle_url(article, ac), {"action": "dismiss"}).status_code == 200
+
+    response = client.get(_details_url(article))
+    assert response.status_code == 200
+    assert "Dismissed by" not in response.content.decode(), "The dismisser should not see the label"
+    assert "Editor is late" in response.content.decode(), "The dismissed AC is still shown to the dismisser"
+
+    client.force_login(eo_2.janeway_account)
+    content = client.get(_details_url(article)).content.decode()
+    assert "Editor is late" in content
+    assert "Dismissed by" in content, "Another EO person should see the label"
+    assert eo_1.janeway_account.full_name() in content, "The label should name the dismisser"
+
+
+@pytest.mark.django_db
+def test_panel_renders_when_dismisser_was_deleted(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, client: Client
+):
+    """dismissed_by becomes NULL when the account is deleted: no label and no error."""
+    article = assigned_article
+    eo_1 = create_jcom_user("eo_dismisser")
+    eo_2 = create_jcom_user("eo_observer")
+    eo_1.groups.add(eo_group)
+    eo_2.groups.add(eo_group)
+    ac = ac_service.upsert_for_role(article, "eo", ac_service.EDITOR_IS_LATE, "Editor is late")[0]
+    client.force_login(eo_1.janeway_account)
+    client.post(_toggle_url(article, ac), {"action": "dismiss"})
+    eo_1.janeway_account.delete()
+    ac.refresh_from_db()
+    assert ac.dismissed_by is None, "The dismisser should be cleared on delete"
+
+    client.force_login(eo_2.janeway_account)
+    response = client.get(_details_url(article))
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "Editor is late" in content, "The dismissed AC should still be listed"
+    assert "Dismissed by" not in content
+
+
+@pytest.mark.django_db
+def test_eo_person_cannot_toggle_another_users_personal_ac(
+    assigned_article: Article, create_jcom_user: Callable, eo_group: Group, client: Client
+):
+    """The shared-AC rule is limited to the EO system user's rows: personal ACs stay private to their owner."""
+    article = assigned_article
+    editor = WjsEditorAssignment.objects.get_current(article).editor
+    eo_person = create_jcom_user("eo_person")
+    eo_person.groups.add(eo_group)
+    ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
+
+    assert not ac_service.can_toggle_dismissal(ac, eo_person.janeway_account)
+    with pytest.raises(ValidationError):
+        ToggleAttentionConditionDismissal(attention_condition=ac, user=eo_person.janeway_account, dismiss=True).run()
+    client.force_login(eo_person.janeway_account)
+    response = client.post(_toggle_url(article, ac), {"action": "dismiss"})
+
+    ac.refresh_from_db()
+    assert response.status_code == 403
+    assert ac.status == AttentionCondition.Status.ACTIVE, "The status should be unchanged"
+
+
+@pytest.mark.django_db
+def test_panel_buttons_send_the_action(assigned_article: Article, client: Client):
+    """The Dismiss and Restore buttons send the action the toggle form requires."""
+    article = assigned_article
+    editor = WjsEditorAssignment.objects.get_current(article).editor
+    ac = ac_service.upsert_ac(article, editor, ac_service.REVIEWER_LATE, "Reviewer is late")
+    client.force_login(editor)
+
+    content = client.get(_details_url(article)).content.decode()
+    assert 'action: "dismiss"' in content, "The Dismiss button should send action=dismiss"
+
+    response = client.post(_toggle_url(article, ac), {"action": "dismiss"})
+    assert '"action": "restore"' in response.content.decode(), "The Restore button should send action=restore"

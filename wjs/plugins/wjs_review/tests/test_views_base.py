@@ -285,18 +285,6 @@ def test_wjs_article_admin_decision(assigned_article, eo_user, client):
 
 
 @pytest.mark.django_db
-def test_wjs_article_dispatch_assignment(assigned_article, eo_user, client):
-    assigned_article.articleworkflow.state = assigned_article.articleworkflow.ReviewStates.PAPER_MIGHT_HAVE_ISSUES
-    assigned_article.articleworkflow.save()
-    client.force_login(eo_user)
-    response = client.get(
-        f"/{assigned_article.journal.code}/plugins/wjs-review-articles/"
-        f"dispatch_assignment/{assigned_article.articleworkflow.pk}/"
-    )
-    assert response.status_code == 302
-
-
-@pytest.mark.django_db
 def test_wjs_unassign_assignment(assigned_article, client):
     assignment = WjsEditorAssignment.objects.get_current(assigned_article)
     client.force_login(assignment.editor)

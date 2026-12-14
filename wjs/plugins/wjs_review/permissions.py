@@ -54,7 +54,7 @@ def main_role_by_article(article: "ArticleWorkflow", user: Account) -> str:
         return constants.REVIEWER_ROLE
     if is_one_of_the_authors(article, user):
         return constants.AUTHOR_ROLE
-    if user.check_role(article.article.journal, constants.TYPESETTER_ROLE, staff_override=False):
+    if base_permissions.has_typesetter_role(article.article.journal, user):
         # Even if the user is not "the" typesetter of this article (yet?),
         # we consider his role wrt to the article to be that of a typesetter
         return constants.TYPESETTER_ROLE
@@ -294,6 +294,25 @@ def has_author_role_by_article(instance: "ArticleWorkflow", user: Account) -> bo
     :rtype: bool
     """
     return base_permissions.has_author_role(instance.article.journal, user)
+
+
+def has_admin_or_any_director_role_by_article(instance: "ArticleWorkflow", user: Account) -> bool:
+    """
+    Check if the user is staff/EO, or a director (or main director) of the article's journal.
+
+    A director who is one of the authors of the article is not considered a director for it
+    (see :py:func:`has_any_director_role_by_article`).
+
+    :param instance: An instance of the ArticleWorkflow class.
+    :type instance: ArticleWorkflow
+
+    :param user: The user to check for role.
+    :type user: Account
+
+    :return: True if the user is staff/EO or a director for the article, False otherwise.
+    :rtype: bool
+    """
+    return has_admin_role_by_article(instance, user) or has_any_director_role_by_article(instance, user)
 
 
 def has_eo_role_by_article(instance: "ArticleWorkflow", user: Account) -> bool:

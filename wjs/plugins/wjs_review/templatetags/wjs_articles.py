@@ -21,6 +21,7 @@ from typesetting.models import GalleyProofing, TypesettingAssignment, Typesettin
 
 from wjs.jcom_profile.constants import EO_GROUP
 
+from .. import conditions
 from ..models import (
     ArticleWorkflow,
     EditorRevisionRequest,
@@ -180,9 +181,16 @@ def user_is_corresponding_author(article: Article, user: Account) -> Optional[bo
 
 
 @register.simple_tag()
-def article_css_classes(workflow: ArticleWorkflow) -> dict[str, str]:
-    """Return a string of classes for an article div."""
-    state_css = f"color-state-{workflow.state_value}"
+def article_css_classes(workflow: ArticleWorkflow, user: Optional[Account] = None) -> dict[str, str]:
+    """Return a string of classes for an article div.
+
+    When ``user`` is given, the state class follows what the user may see (see
+    :py:func:`conditions.state_hidden_from_user`).
+    """
+    if user is not None and conditions.state_hidden_from_user(workflow, user):
+        state_css = f"color-state-{ArticleWorkflow.ReviewStates.SUBMITTED.value}"
+    else:
+        state_css = f"color-state-{workflow.state_value}"
     revision_flow_type = f"color-revision-type-{workflow.revision_flow_type}"
     section_css = f"color-section-{slugify(workflow.article.section.name_en)}" if workflow.article.section else ""
     publishable_css = "bg-success" if workflow.production_flag_no_checks_needed else "bg-danger"

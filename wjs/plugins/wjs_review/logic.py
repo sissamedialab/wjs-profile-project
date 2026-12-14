@@ -32,7 +32,7 @@ from copy import copy
 from functools import cached_property
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 import html2text
 import requests
@@ -62,7 +62,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.timezone import localtime, now
 from django.utils.translation import gettext_lazy as _
-from django_fsm import can_proceed
+from django_fsm import can_proceed, has_transition_perm
 from events import logic as events_logic
 from journal.models import Journal
 from plugins.wjs_submission import settings as wjs_submission_settings
@@ -108,7 +108,6 @@ from wjs.jcom_profile.utils import (
 )
 
 from . import communication_utils, permissions
-from .events.assignment import dispatch_assignment
 from .logic__production import (  # noqa: F401
     AssignTypesetter,
     AuthorSendsCorrections,
@@ -134,6 +133,7 @@ from .models import (
     Reminder,
     WjsEditorAssignment,
     WorkflowReviewAssignment,
+    create_director_reminders,
 )
 from .permissions import (
     has_any_editor_role_by_article,
@@ -165,6 +165,14 @@ states_when_article_is_considered_archived = [
     ArticleWorkflow.ReviewStates.NOT_SUITABLE,
     ArticleWorkflow.ReviewStates.PUBLISHED,
 ]
+# Papers closed with a negative decision or under appeal: the corresponding author and the editor-in-charge cannot
+# write to each other (see HandleMessage.blocked_recipients_for_actor).
+# https://gitlab.sissamedialab.it/wjs/specs/-/issues/3413
+BLOCKED_MESSAGING_STATES = (
+    ArticleWorkflow.ReviewStates.REJECTED,
+    ArticleWorkflow.ReviewStates.NOT_SUITABLE,
+    ArticleWorkflow.ReviewStates.UNDER_APPEAL,
+)
 states_when_correction_must_be_ignored = [
     ArticleWorkflow.ReviewStates.INCOMPLETE_SUBMISSION,
     ArticleWorkflow.ReviewStates.WITHDRAWN,
@@ -2685,6 +2693,12 @@ class HandleDecision:
             raise ValidationError(_("Article not in the correct state. Please reload the status page."))
         if not self.form_data["decision"] in self._decision_handlers:
             raise ValidationError(_("Invalid action. Please reload the status page."))
+        if (
+            self.workflow.state == ArticleWorkflow.ReviewStates.PAPER_MIGHT_HAVE_ISSUES
+            and self.form_data["decision"] == ArticleWorkflow.Decisions.REQUIRES_RESUBMISSION
+        ):
+            # The flow for held papers is not defined yet (wjs/specs#3389).
+            raise ValidationError(_("This action is not available for this paper."))
         return True
 
     def _trigger_article_event(self, event: str, context: dict[str, Any]):
@@ -2952,7 +2966,7 @@ class HandleDecision:
         self._trigger_article_event(events_logic.Events.ON_ARTICLE_DECLINED, context)
         return self.workflow.article
 
-    def _not_suitable_article(self, decision: EditorDecision) -> Article:
+    def _not_suitable_article(self, decision: EditorDecision | None) -> Article:
         """
         Mark article as not suitable.
 
@@ -3198,7 +3212,7 @@ class HandleDecision:
     #   - This is the most impactful AC hook point: every state transition goes
     #     through HandleDecision.
     # -------------------------------------------------------------------
-    def run(self) -> EditorDecision:
+    def run(self) -> EditorDecision | None:
         with transaction.atomic():
             # Lock the workflow row and re-read its current state, to serialize concurrent decisions
             # (e.g. double-clicks or two requests in rapid succession). Without this, both requests
@@ -3208,9 +3222,15 @@ class HandleDecision:
             self.workflow = ArticleWorkflow.objects.select_for_update().get(pk=self.workflow.pk)
             self.check_conditions()
             initial_state = self.workflow.state
-            decision = self._store_decision()
-            self._handle_latex_pdf(decision)
-            self._mark_send_review_file()
+            if self.workflow.article.current_review_round_object() is None:
+                # The paper never reached an editor (e.g. a new submission held for the EO check, wjs/specs#3186):
+                # an EditorDecision needs a review round, and there is no editor report nor review file to handle.
+                # The decision is still logged in the timeline by its handler.
+                decision = None
+            else:
+                decision = self._store_decision()
+                self._handle_latex_pdf(decision)
+                self._mark_send_review_file()
             handler = self._decision_handlers.get(self.form_data["decision"], None)
             if handler:
                 getattr(self, handler)(decision)
@@ -3394,11 +3414,52 @@ class HandleMessage:
             raise NotImplementedError("🦆")
 
     @staticmethod
+    def blocked_recipients_for_actor(actor: Account, article: Article) -> set[int]:
+        """Return the pks of the users that :py:param: actor cannot write to, on top of the role-based rules.
+
+        While the paper is in one of :py:data:`BLOCKED_MESSAGING_STATES` (Rejected, Not suitable, Under appeal), the
+        corresponding author and the editor-in-charge (the appeal editor during an appeal) cannot write to each other,
+        in either direction, whatever role gave them access (e.g. an editor-in-charge who is also a director).
+        EO is never affected. The rule is enabled per journal by
+        ``settings.WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS``.
+
+        See https://gitlab.sissamedialab.it/wjs/specs/-/issues/3413
+
+        :param actor: The user who wants to write a message.
+        :type actor: Account
+        :param article: The article the message is about.
+        :type article: Article
+        :return: The pks of the blocked recipients (empty when nothing is blocked).
+        :rtype: set[int]
+        """
+        block_conf = settings.WJS_REVIEW_BLOCK_AUTHOR_EDITOR_MESSAGES_ON_CLOSED_PAPERS
+        if not block_conf.get(article.journal.code, block_conf[None]):
+            return set()
+        articleworkflow = article.articleworkflow
+        if articleworkflow.state not in BLOCKED_MESSAGING_STATES:
+            return set()
+        if permissions.has_eo_role_by_article(instance=articleworkflow, user=actor):
+            return set()
+        try:
+            current_editor = WjsEditorAssignment.objects.get_current(article).editor
+        except WjsEditorAssignment.DoesNotExist:
+            return set()
+        author = article.correspondence_author
+        if author and actor.pk == author.pk:
+            return {current_editor.pk}
+        if actor.pk == current_editor.pk and author:
+            return {author.pk}
+        return set()
+
+    @staticmethod
     def allowed_recipients_for_actor(actor: Account, article: Article) -> QuerySet[Account]:
         """Return the list of allowed recipients for the given actor.
 
         This method is used to build the queryset for the recipient ModelChoiceField in the MessageForm, and possibly
         other places.
+
+        The role-based recipients are reduced by :py:meth:`blocked_recipients_for_actor` (author / editor-in-charge on
+        closed papers, wjs/specs#3413).
         """
 
         def _get_directors(article_obj: Article) -> FlatValuesListIterable:
@@ -3590,8 +3651,9 @@ class HandleMessage:
                 users_pk.extend(_get_main_director(article))
             # current editor
             users_pk.extend(_get_current_editor(article))
-        # Exclude the current user from the recipients list. It can happen in case of overlapping roles.
-        users_pk = set(users_pk) - {actor.pk}
+        # Exclude the current user from the recipients list (it can happen in case of overlapping roles), and the
+        # recipients blocked by the paper's state (wjs/specs#3413).
+        users_pk = set(users_pk) - {actor.pk} - HandleMessage.blocked_recipients_for_actor(actor, article)
         return allowed_recipients.filter(pk__in=users_pk)
 
     @staticmethod
@@ -3629,48 +3691,44 @@ class HandleMessage:
 
 
 @dataclasses.dataclass
-class AdminActions:
-    """
-    Service to handle "special" actions on the article workflow.
+class ReleaseHeldSubmission:
+    """Release a new submission held in PAPER_MIGHT_HAVE_ISSUES for the EO check (wjs/specs#3186).
 
-    This service is meant to handle the transitions which are not part of the normal workflow.
+    EO (or staff) and directors can release the paper:
+
+    - :py:attr:`AUTO`: the journal's editor-assignment rule runs; the paper goes to EDITOR_SELECTED if an editor is
+      found, otherwise to EDITOR_TO_BE_SELECTED with the director reminders;
+    - :py:attr:`MANUAL`: the paper goes to EDITOR_TO_BE_SELECTED with the director reminders; the editor is then
+      selected with the usual "Select new Editor" action.
+
+    In both cases the release is logged in the timeline with its actor and the overdue AC is resolved.
     """
 
-    user: Account
+    AUTO = "auto"
+    MANUAL = "manual"
+
     workflow: ArticleWorkflow
-    decision: str
+    user: Account
     request: HttpRequest
+    mode: str
 
-    _decision_handlers = {
-        "dispatch": "_queue_for_assignment",
-    }
+    def _get_transition(self) -> Callable[[], None]:
+        """Return the FSM transition for the release mode."""
+        if self.mode == self.AUTO:
+            return self.workflow.admin_releases_held_submission_automatically
+        if self.mode == self.MANUAL:
+            return self.workflow.admin_releases_held_submission_manually
+        raise ValueError(_("Unknown release mode."))
 
-    def _check_article_state_condition(self, workflow: ArticleWorkflow) -> bool:
-        """Check if the article is in PAPER_MIGHT_HAVE_ISSUES state."""
-        return workflow.state == ArticleWorkflow.ReviewStates.PAPER_MIGHT_HAVE_ISSUES
+    def _check_conditions(self) -> bool:
+        """Check that the paper can leave PAPER_MIGHT_HAVE_ISSUES in the chosen mode and that the user may do it."""
+        transition = self._get_transition()
+        return can_proceed(transition) and has_transition_perm(transition, self.user)
 
-    def _check_user_condition(self, user: Account) -> bool:
-        """Check if the user is an EO."""
-        return has_eo_role(user)
-
-    def check_conditions(self) -> bool:
-        """Check if the conditions for the decision are met."""
-        article_state = self._check_article_state_condition(self.workflow)
-        user = self._check_user_condition(self.user)
-        return article_state and user
-
-    def _get_message_context(
-        self,
-        workflow: Article,
-    ) -> dict[str, Any]:
-        context = {
-            "article": workflow.article,
-            "request": self.request,
-        }
-        return context
-
-    def _log_reassign(self, context: dict[str, str]):
-        requeue_article_subject = render_template_from_setting(
+    def _log_release(self):
+        """Log the release in the article timeline."""
+        context = {"article": self.workflow.article, "request": self.request}
+        subject = render_template_from_setting(
             setting_group_name="wjs_review",
             setting_name="requeue_article_subject",
             journal=self.workflow.article.journal,
@@ -3678,7 +3736,7 @@ class AdminActions:
             context=context,
             template_is_setting=True,
         )
-        requeue_article_message = render_template_from_setting(
+        body = render_template_from_setting(
             setting_group_name="wjs_review",
             setting_name="requeue_article_body",
             journal=self.workflow.article.journal,
@@ -3689,8 +3747,8 @@ class AdminActions:
         communication_utils.log_operation(
             actor=self.user,
             article=self.workflow.article,
-            message_subject=requeue_article_subject,
-            message_body=requeue_article_message,
+            message_subject=subject,
+            message_body=body,
             verbosity=Message.MessageVerbosity.TIMELINE,
             hijacking_actor=wjs.jcom_profile.permissions.get_hijacker(),
             notify_actor=communication_utils.should_notify_actor(),
@@ -3698,38 +3756,28 @@ class AdminActions:
             flag_as_read_by_eo=True,
         )
 
-    def _queue_for_assignment(self) -> ArticleWorkflow:
-        """
-        Queue the article for assignment.
-
-        Set the state to EDITOR_SELECTED and dispatch the assignment.
-        """
-        self.workflow.admin_deems_issues_not_important()
-        self.workflow.save()
-        dispatch_assignment(article=self.workflow.article)
-        self.workflow.refresh_from_db()
-        self._log_reassign(self._get_message_context(workflow=self.workflow))
-        return self.workflow
-
-    def run(self) -> Article:
+    def run(self) -> ArticleWorkflow:
         with transaction.atomic():
-            if not self.check_conditions():
-                raise ValidationError(_("Decision conditions not met"))
-            handler = self._decision_handlers.get(self.decision, None)
-            if handler:
-                workflow = getattr(self, handler)()
+            # Lock the workflow row and re-read its state, so that two concurrent releases (e.g. a double click)
+            # don't both pass the checks on a stale state.
+            self.workflow = ArticleWorkflow.objects.select_for_update().get(pk=self.workflow.pk)
+            if not self._check_conditions():
+                raise ValueError(_("This paper cannot be released in its current state."))
+            transition = self._get_transition()
+            transition()
+            self.workflow.save()
+            if self.mode == self.MANUAL:
+                create_director_reminders(self.workflow)
+            self._log_release()
 
             # -- Materialized AC updates --
-            # State may have changed (e.g., queued for assignment): evaluate
-            # ACs for the current state.
-            from .ac_service import ACStateEvaluator
+            from . import ac_service
 
-            ACStateEvaluator(
-                state=workflow.state,
-                article=workflow.article,
-            ).evaluate_all()
+            # The paper left PAPER_MIGHT_HAVE_ISSUES: the overdue AC no longer applies to anyone.
+            ac_service.resolve_all_for_article(self.workflow.article, codes=[ac_service.SUBMISSION_CHECK_OVERDUE])
+            ac_service.ACStateEvaluator(state=self.workflow.state, article=self.workflow.article).evaluate_all()
 
-            return workflow
+        return self.workflow
 
 
 @dataclasses.dataclass
@@ -5405,36 +5453,42 @@ class AccessModeSpecialRequestNotification:
 
 @dataclasses.dataclass
 class ToggleAttentionConditionDismissal:
-    """Dismiss an active attention condition, or restore a dismissed one, for the user it belongs to.
+    """Dismiss an active attention condition, or restore a dismissed one, to an explicit target state.
 
-    Only normal ACs can be dismissed: the unread-messages AC cannot, and an AC that is no longer active or dismissed
+    The owner may toggle the AC. EO ACs belong to the EO system user and are shared: every person with the EO role
+    may dismiss or restore them, and the person who dismisses is recorded in ``dismissed_by``. The target state is
+    explicit (``dismiss``), so a stale request (e.g. a second "dismiss") is a no-op and never flips the row back.
+
+    Only normal ACs can be toggled: the unread-messages AC cannot, and an AC that is no longer active or dismissed
     (e.g. resolved) cannot be toggled either.
     """
 
     attention_condition: AttentionCondition
     user: Account
+    dismiss: bool
 
     def _check_conditions(self, attention_condition: AttentionCondition) -> None:
         """Raise a ValidationError if the user cannot toggle the attention condition."""
-        from .ac_service import HAS_UNREAD_MESSAGE
+        from .ac_service import HAS_UNREAD_MESSAGE, can_toggle_dismissal
 
-        if attention_condition.user_id != self.user.pk:
-            raise ValidationError(_("You can only dismiss your own attention conditions."))
+        if not can_toggle_dismissal(attention_condition, self.user):
+            raise ValidationError(_("You cannot dismiss or restore this attention condition."))
         if attention_condition.code == HAS_UNREAD_MESSAGE:
             raise ValidationError(_("Unread messages cannot be dismissed."))
         if attention_condition.status not in (AttentionCondition.Status.ACTIVE, AttentionCondition.Status.DISMISSED):
             raise ValidationError(_("This attention condition no longer applies."))
 
     def run(self) -> AttentionCondition:
-        """Flip the attention condition between active and dismissed."""
+        """Set the attention condition to the target state, unless it is already there."""
         with transaction.atomic():
             attention_condition = AttentionCondition.objects.select_for_update().get(pk=self.attention_condition.pk)
             self._check_conditions(attention_condition)
-            if attention_condition.status == AttentionCondition.Status.ACTIVE:
-                attention_condition.status = AttentionCondition.Status.DISMISSED
-            else:
-                attention_condition.status = AttentionCondition.Status.ACTIVE
-            attention_condition.save(update_fields=["status", "updated_at"])
+            target = AttentionCondition.Status.DISMISSED if self.dismiss else AttentionCondition.Status.ACTIVE
+            if attention_condition.status == target:
+                return attention_condition
+            attention_condition.status = target
+            attention_condition.dismissed_by = self.user if self.dismiss else None
+            attention_condition.save(update_fields=["status", "dismissed_by", "updated_at"])
         return attention_condition
 
 
