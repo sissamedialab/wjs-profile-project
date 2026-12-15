@@ -17,6 +17,7 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
+from django.db import connection
 from django.db.models import Count, Min, OuterRef, Q, Subquery
 from django.db.models.functions import Lower, TruncMonth
 from django.http import FileResponse, Http404, HttpResponse
@@ -970,4 +971,234 @@ class QClusterQueueView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
         except Exception as e:  # noqa: BLE001 - show any Redis problem on the page
             logger.exception("Cannot read django-q queue from Redis")
             context["error"] = f"Cannot read the queue from Redis: {type(e).__name__}: {e}"
+        return context
+
+
+# The raw SQL below groups dates by year and month in the site's time zone (``tz`` parameter), not in the
+# DB session's UTC: a paper submitted on Jan 1st at 00:30 in Rome belongs to the new year.
+# Bounds use make_timestamptz() in the same time zone, so the date columns are compared directly (index-friendly).
+# State and decision values are passed as parameters (see general_stats_sql_params()), never written in the SQL.
+
+FINAL_DECISION_CTE = """
+final_decision AS (
+    -- The "final" decision of each paper: its latest accept / reject / not-suitable decision
+    -- (e.g. rejected, appealed and rejected again counts as one rejection, in the year of the last one).
+    -- Withdrawn papers are left out.
+    SELECT DISTINCT ON (w.article_id) w.article_id, d.decision, d.created AT TIME ZONE %(tz)s AS created
+    FROM wjs_review_editordecision d
+    JOIN wjs_review_articleworkflow w ON w.id = d.workflow_id
+    JOIN submission_article a ON a.id = w.article_id
+    WHERE a.journal_id = %(journal_id)s
+      AND d.decision IN (%(accept)s, %(reject)s, %(not_suitable)s)
+      AND w.state <> %(withdrawn)s
+    ORDER BY w.article_id, d.created DESC
+)
+"""
+
+GENERAL_STATS_SQL = (
+    "WITH"
+    + FINAL_DECISION_CTE
+    + """,
+submitted AS (
+    -- First submissions: revisions and resubmissions reuse the same article, so date_submitted is the first one.
+    SELECT extract(year FROM a.date_submitted AT TIME ZONE %(tz)s)::int AS year, count(*) AS n
+    FROM submission_article a
+    WHERE a.journal_id = %(journal_id)s AND a.date_submitted IS NOT NULL
+    GROUP BY 1
+),
+published AS (
+    SELECT extract(year FROM a.date_published AT TIME ZONE %(tz)s)::int AS year, count(*) AS n
+    FROM submission_article a
+    WHERE a.journal_id = %(journal_id)s AND a.date_published IS NOT NULL
+    GROUP BY 1
+),
+decided AS (
+    SELECT extract(year FROM created)::int AS year,
+           count(*) FILTER (WHERE decision = %(accept)s) AS accepted,
+           count(*) FILTER (WHERE decision IN (%(reject)s, %(not_suitable)s)) AS rejected
+    FROM final_decision
+    GROUP BY 1
+)
+SELECT y.year,
+       coalesce(s.n, 0) AS submitted,
+       coalesce(p.n, 0) AS published,
+       coalesce(d.accepted, 0) AS accepted,
+       coalesce(d.rejected, 0) AS rejected
+FROM generate_series(%(from_year)s, %(to_year)s) AS y(year)
+LEFT JOIN submitted s ON s.year = y.year
+LEFT JOIN published p ON p.year = y.year
+LEFT JOIN decided d ON d.year = y.year
+ORDER BY y.year
+"""
+)
+
+
+MONTHLY_SUBMITTED_SQL = """
+SELECT extract(year FROM a.date_submitted AT TIME ZONE %(tz)s)::int AS year,
+       extract(month FROM a.date_submitted AT TIME ZONE %(tz)s)::int AS month,
+       count(*) AS n
+FROM submission_article a
+WHERE a.journal_id = %(journal_id)s
+  AND a.date_submitted >= make_timestamptz(%(from_year)s, 1, 1, 0, 0, 0, %(tz)s)
+  AND a.date_submitted < make_timestamptz(%(to_year)s + 1, 1, 1, 0, 0, 0, %(tz)s)
+GROUP BY 1, 2
+"""
+
+MONTHLY_PUBLISHED_SQL = """
+SELECT extract(year FROM a.date_published AT TIME ZONE %(tz)s)::int AS year,
+       extract(month FROM a.date_published AT TIME ZONE %(tz)s)::int AS month,
+       count(*) AS n
+FROM submission_article a
+WHERE a.journal_id = %(journal_id)s
+  AND a.date_published >= make_timestamptz(%(from_year)s, 1, 1, 0, 0, 0, %(tz)s)
+  AND a.date_published < make_timestamptz(%(to_year)s + 1, 1, 1, 0, 0, 0, %(tz)s)
+GROUP BY 1, 2
+"""
+
+MONTHLY_ACCEPTED_SQL = (
+    "WITH"
+    + FINAL_DECISION_CTE
+    + """
+SELECT extract(year FROM created)::int AS year,
+       extract(month FROM created)::int AS month,
+       count(*) AS n
+FROM final_decision
+WHERE decision = %(accept)s
+  AND created >= make_date(%(from_year)s, 1, 1)
+  AND created < make_date(%(to_year)s + 1, 1, 1)
+GROUP BY 1, 2
+"""
+)
+
+
+def general_stats_sql_params(journal, from_year, to_year):
+    """Return the parameters of the general-statistics SQL queries.
+
+    Dates are grouped in the site's time zone (settings.TIME_ZONE), not in the timezone activated for the user, so
+    that everybody sees the same numbers.
+    """
+    return {
+        "journal_id": journal.pk,
+        "from_year": from_year,
+        "to_year": to_year,
+        "tz": timezone.get_default_timezone_name(),
+        "accept": ArticleWorkflow.Decisions.ACCEPT,
+        "reject": ArticleWorkflow.Decisions.REJECT,
+        "not_suitable": ArticleWorkflow.Decisions.NOT_SUITABLE,
+        "withdrawn": ArticleWorkflow.ReviewStates.WITHDRAWN,
+    }
+
+
+class GeneralStatsView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
+    """Yearly submitted / published / rejected papers, growth and rejection rate of the current journal.
+
+    Also monthly submitted, accepted and published papers per year.
+
+    Only data in Janeway are used: years before a journal was imported from wjapp are incomplete, so they are not
+    shown. The first complete year is taken from FIRST_COMPLETE_YEAR_BY_JOURNAL_CODE or, for journals not listed
+    there, is the year after the first submission found in the DB.
+    """
+
+    template_name = "wjs_stats/general_stats.html"
+    YEARS_SHOWN = 5
+    # First year with complete data, for journals only partially imported from wjapp. Needed because a few old
+    # (e.g. test) papers would otherwise move the start back to years with almost no data.
+    # Journals not listed here start from the year after their first submission in the DB.
+    FIRST_COMPLETE_YEAR_BY_JOURNAL_CODE = {
+        # Example, for a journal whose papers before 2025 are not imported yet:
+        # "JCAP": 2025,  # noqa: E800
+    }
+
+    def test_func(self):
+        """Verify that only staff can see this."""
+        return self.request.user.is_staff
+
+    def _get_year(self, name, default):
+        try:
+            return int(self.request.GET.get(name, default))
+        except ValueError:
+            return default
+
+    @staticmethod
+    def _monthly_rows(per_month, from_year, to_year):
+        """One row per year: 12 monthly counts (None for months still to come) and the total."""
+        today = localtime(now(), timezone.get_default_timezone())
+        rows = []
+        for year in range(from_year, to_year + 1):
+            months = [
+                None if (year, month) > (today.year, today.month) else per_month.get((year, month), 0)
+                for month in range(1, 13)
+            ]
+            rows.append({"year": year, "months": months, "total": sum(n for n in months if n is not None)})
+        return rows
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        journal = self.request.journal
+        if journal is None:
+            raise Http404("General statistics are available only on a journal site.")
+        current_year = localtime(now(), timezone.get_default_timezone()).year
+
+        first_complete_year = self.FIRST_COMPLETE_YEAR_BY_JOURNAL_CODE.get(journal.code)
+        if first_complete_year is None:
+            first_submission = Article.objects.filter(journal=journal, date_submitted__isnull=False).aggregate(
+                first=Min("date_submitted"),
+            )["first"]
+            # The year of the first submission is (likely) partial: it is the import cut-off.
+            first_complete_year = (
+                localtime(first_submission, timezone.get_default_timezone()).year + 1
+                if first_submission
+                else current_year
+            )
+
+        to_year = min(self._get_year("to_year", current_year), current_year)
+        from_year = max(self._get_year("from_year", to_year - self.YEARS_SHOWN + 1), first_complete_year)
+        from_year = min(from_year, to_year)
+
+        with connection.cursor() as cursor:
+            # Include the year before the first one shown, to compute its growth.
+            cursor.execute(GENERAL_STATS_SQL, general_stats_sql_params(journal, from_year - 1, to_year))
+            columns = [col[0] for col in cursor.description]
+            rows = [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+            monthly_params = general_stats_sql_params(journal, from_year, to_year)
+            monthly = []
+            for key, title, sql in (
+                ("submitted", "Monthly submitted papers", MONTHLY_SUBMITTED_SQL),
+                ("accepted", "Monthly accepted papers", MONTHLY_ACCEPTED_SQL),
+                ("published", "Monthly published papers", MONTHLY_PUBLISHED_SQL),
+            ):
+                cursor.execute(sql, monthly_params)
+                per_month = {(year, month): n for year, month, n in cursor.fetchall()}
+                monthly.append(
+                    {
+                        "key": key,
+                        "title": title,
+                        "rows": self._monthly_rows(per_month, from_year, to_year),
+                    },
+                )
+
+        previous, years = rows[0], rows[1:]
+        for row in years:
+            # Growth vs. the previous year, only if that year is complete
+            if row["year"] - 1 >= first_complete_year and previous["submitted"]:
+                row["growth"] = round((row["submitted"] - previous["submitted"]) * 100 / previous["submitted"], 1)
+            else:
+                row["growth"] = None
+            decisions = row["accepted"] + row["rejected"]
+            row["rejection_rate"] = round(row["rejected"] * 100 / decisions, 1) if decisions else None
+            previous = row
+
+        context.update(
+            {
+                "years": years,
+                "from_year": from_year,
+                "to_year": to_year,
+                "first_complete_year": first_complete_year,
+                "current_year": current_year,
+                "chart_data": [{k: row[k] for k in ("year", "submitted", "published", "rejected")} for row in years],
+                "monthly": monthly,
+                "month_names": list(calendar.month_abbr)[1:],
+            },
+        )
         return context

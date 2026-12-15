@@ -1,0 +1,335 @@
+{% extends "admin/core/base.html" %}
+{% block title %}
+  WJS Stats - General statistics
+{% endblock title %}
+{% block css %}
+  <style type="text/css" media="screen">
+    .chart {
+        font: 12px sans-serif;
+    }
+    .chart .axis path,
+    .chart .axis line {
+        fill: none;
+        stroke: #333;
+        shape-rendering: crispEdges;
+    }
+    .chart .grid line {
+        stroke: #ddd;
+    }
+    .chart .line {
+        fill: none;
+        stroke-width: 2px;
+    }
+    .chart .label {
+        font-size: 10px;
+    }
+    table.general-stats {
+        width: auto;
+    }
+    table.general-stats td,
+    table.general-stats th {
+        text-align: center;
+        padding: 0.3rem 1rem;
+    }
+    table.monthly td.future {
+        background-color: #ccc;
+    }
+    .general-stats-form input {
+        width: 6rem;
+        display: inline-block;
+    }
+  </style>
+{% endblock css %}
+{% block body %}
+  <section>
+    {# poor-man nav #}
+    <div>
+      <a href="{% url 'wjs_stats_manager' %}">Back to Stats</a>
+    </div>
+  </section>
+  <section>
+    <h2>General statistics</h2>
+    <p>
+      Data below show {{ request.journal.code }} general statistics from {{ from_year }} to {{ to_year }}
+      {% if to_year == current_year %}(the last year is still running){% endif %}.
+    </p>
+    <p>
+      Note: the set of papers to which the line "submitted" refers is not the same as the set of papers to which
+      the other lines refer, because the submission year of a given paper is not always the year when the decision
+      was taken or when the article was published.
+    </p>
+    <form method="get" class="general-stats-form">
+      From <input type="number" name="from_year" value="{{ from_year }}" min="{{ first_complete_year }}" max="{{ current_year }}">
+      to <input type="number" name="to_year" value="{{ to_year }}" min="{{ first_complete_year }}" max="{{ current_year }}">
+      <button type="submit" class="button small">Show</button>
+    </form>
+    <div id="chart" class="chart"></div>
+    <table class="general-stats" border="1">
+      <thead>
+        <tr>
+          <th></th>
+          {% for row in years %}<th>{{ row.year }} (%)</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th>Growth*</th>
+          {% for row in years %}
+            <td>{% if row.growth is None %}-{% else %}{{ row.growth }}{% endif %}</td>
+          {% endfor %}
+        </tr>
+        <tr>
+          <th>Rejection rate**</th>
+          {% for row in years %}
+            <td>{% if row.rejection_rate is None %}-{% else %}{{ row.rejection_rate }}{% endif %}</td>
+          {% endfor %}
+        </tr>
+      </tbody>
+    </table>
+    <p>
+      <small>
+        *Growth = increase of submissions over the previous year
+        <br>
+        ** Rejection rate = (rejections + Not Suitable) / Total decisions
+        <br>
+        Submissions are first submissions (revisions are not counted). Decisions are the "final" decision of each
+        paper (accept, reject or not suitable), counted in the year it was taken; withdrawn papers are excluded.
+        <br>
+        Data from before {{ first_complete_year }} are not in this database (the journal was imported from wjapp),
+        so papers submitted before then and decided or published later are missing from the counts.
+      </small>
+    </p>
+    <details>
+      <summary>Raw numbers</summary>
+      <table class="general-stats" border="1">
+        <thead>
+          <tr>
+            <th>Year</th>
+            <th>Submitted</th>
+            <th>Published</th>
+            <th>Accepted</th>
+            <th>Rejected + not suitable</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in years %}
+            <tr>
+              <td>{{ row.year }}</td>
+              <td>{{ row.submitted }}</td>
+              <td>{{ row.published }}</td>
+              <td>{{ row.accepted }}</td>
+              <td>{{ row.rejected }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </details>
+  </section>
+  {% for section in monthly %}
+    <section>
+      <h2>{{ section.title }}</h2>
+      <p>
+        The table and figure below show the monthly distribution of {{ section.key }} papers from {{ from_year }} to
+        {{ to_year }}.
+      </p>
+      <table class="general-stats monthly" border="1">
+        <thead>
+          <tr>
+            <th>Year</th>
+            {% for name in month_names %}<th>{{ name }}</th>{% endfor %}
+            <th>Tot</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in section.rows %}
+            <tr>
+              <th>{{ row.year }}</th>
+              {% for n in row.months %}
+                {% if n is None %}
+                  <td class="future"></td>
+                {% else %}
+                  <td>{{ n }}</td>
+                {% endif %}
+              {% endfor %}
+              <th>{{ row.total }}</th>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <div class="chart monthly-chart" data-key="{{ section.key }}"></div>
+    </section>
+  {% endfor %}
+  <p>
+    <small>Accepted papers are counted on their final decision, as in the yearly table above.</small>
+  </p>
+  {{ monthly|json_script:"monthly-data" }}
+  {{ month_names|json_script:"month-names" }}
+  {{ chart_data|json_script:"general-stats-data" }}
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script>
+    // One color per kind of paper, shared by the yearly chart and the monthly charts.
+    const COLORS = {
+        submitted: "#f5c518",
+        published: "#2e9e4f",
+        rejected: "#f0522b",
+        accepted: "#0b4f8a",
+    };
+
+    // Draw a y axis with few, round major ticks (labelled, with a horizontal grid line) and unlabelled minor
+    // ticks halfway between them. The steps adapt to the data (e.g. 1000/500 for ~2000, 20/10 for ~60).
+    // Return the linear scale, whose domain ends on a minor tick just above yMax.
+    function drawYAxis(svg, yMax, width, height) {
+        const major = d3.tickStep(0, Math.max(yMax, 1), 2);
+        const minor = major / 2;
+        const top = Math.ceil(yMax * 1.05 / minor) * minor || major;
+        const y = d3.scaleLinear().domain([0, top]).range([height, 0]);
+        const majors = d3.range(0, top + minor / 2, major);
+        const minors = d3.range(minor, top + minor / 2, major);
+
+        svg.append("g")
+            .attr("class", "grid")
+            .call(d3.axisLeft(y).tickValues(majors).tickSize(-width).tickFormat(""))
+            .call(g => g.select(".domain").remove());
+        svg.append("g")
+            .attr("class", "axis")
+            .call(d3.axisLeft(y).tickValues(majors).tickFormat(d3.format("d")));
+        svg.append("g")
+            .attr("class", "axis")
+            .call(d3.axisLeft(y).tickValues(minors).tickSize(3).tickFormat(""))
+            .call(g => g.select(".domain").remove());
+        return y;
+    }
+
+    (function () {
+        const data = JSON.parse(document.getElementById("general-stats-data").textContent);
+        if (!data.length) {
+            return;
+        }
+        const series = [
+            {key: "submitted", label: "submitted"},
+            {key: "published", label: "published"},
+            {key: "rejected", label: "rejected + not suitable"},
+        ];
+
+        // d3js margin convention
+        const margin = {top: 20, right: 40, bottom: 60, left: 50};
+        const outerWidth = 600;
+        const outerHeight = 340;
+        const width = outerWidth - margin.left - margin.right;
+        const height = outerHeight - margin.top - margin.bottom;
+
+        const svg = d3.select("#chart")
+            .append("svg")
+            .attr("width", outerWidth)
+            .attr("height", outerHeight)
+            .append("g")
+            .attr("transform", `translate(${margin.left},${margin.top})`);
+
+        const years = data.map(d => d.year);
+        const x = data.length > 1
+            ? d3.scalePoint().domain(years).range([0, width])
+            : d3.scalePoint().domain(years).range([width / 2, width / 2]);
+        const yMax = d3.max(data, d => Math.max(...series.map(s => d[s.key])));
+        const y = drawYAxis(svg, yMax, width, height);
+        svg.append("g")
+            .attr("class", "axis")
+            .attr("transform", `translate(0,${height})`)
+            .call(d3.axisBottom(x).tickFormat(d3.format("d")));
+
+        for (const s of series) {
+            svg.append("path")
+                .datum(data)
+                .attr("class", "line")
+                .attr("stroke", COLORS[s.key])
+                .attr("d", d3.line().x(d => x(d.year)).y(d => y(d[s.key])));
+            svg.selectAll(null)
+                .data(data)
+                .enter()
+                .append("text")
+                .attr("class", "label")
+                .attr("x", d => x(d.year))
+                .attr("y", d => y(d[s.key]) - 6)
+                .attr("text-anchor", "middle")
+                .text(d => d[s.key]);
+        }
+
+        // legend below the chart
+        const legend = svg.append("g")
+            .attr("transform", `translate(${width / 2 - 170},${height + 40})`);
+        series.forEach((s, i) => {
+            const g = legend.append("g").attr("transform", `translate(${i * 120},0)`);
+            g.append("line").attr("x1", 0).attr("x2", 25).attr("stroke", COLORS[s.key]).attr("stroke-width", 3);
+            g.append("text").attr("x", 30).attr("y", 4).text(s.label);
+        });
+    })();
+
+    (function () {
+        const sections = JSON.parse(document.getElementById("monthly-data").textContent);
+        const monthNames = JSON.parse(document.getElementById("month-names").textContent);
+
+        // Monochromatic sequential palette: from a light tint of the base color (oldest year)
+        // to the full base color (most recent year).
+        function yearColors(baseColor, rows) {
+            const tint = d3.interpolateRgb("#ffffff", baseColor);
+            const n = rows.length;
+            return new Map(rows.map((row, i) => [row.year, tint(n > 1 ? 0.3 + 0.7 * i / (n - 1) : 1)]));
+        }
+
+        function drawMonthlyChart(container, key, rows) {
+            if (!rows.length) {
+                return;
+            }
+            const margin = {top: 20, right: 30, bottom: 60, left: 50};
+            const outerWidth = 700;
+            const outerHeight = 340;
+            const width = outerWidth - margin.left - margin.right;
+            const height = outerHeight - margin.top - margin.bottom;
+
+            const svg = d3.select(container)
+                .append("svg")
+                .attr("width", outerWidth)
+                .attr("height", outerHeight)
+                .append("g")
+                .attr("transform", `translate(${margin.left},${margin.top})`);
+
+            const x = d3.scalePoint().domain(monthNames).range([0, width]);
+            const yMax = d3.max(rows, d => d3.max(d.months));
+            const y = drawYAxis(svg, yMax, width, height);
+            const colors = yearColors(COLORS[key], rows);
+            svg.append("g")
+                .attr("class", "axis")
+                .attr("transform", `translate(0,${height})`)
+                .call(d3.axisBottom(x));
+
+            const line = d3.line()
+                .defined(d => d !== null)
+                .x((d, i) => x(monthNames[i]))
+                .y(d => y(d));
+            for (const row of rows) {
+                svg.append("path")
+                    .datum(row.months)
+                    .attr("class", "line")
+                    .attr("stroke", colors.get(row.year))
+                    .attr("d", line);
+            }
+
+            // legend below the chart
+            const legend = svg.append("g")
+                .attr("transform", `translate(${width / 2 - rows.length * 35},${height + 40})`);
+            rows.forEach((row, i) => {
+                const g = legend.append("g").attr("transform", `translate(${i * 70},0)`);
+                g.append("line").attr("x1", 0).attr("x2", 25).attr("stroke", colors.get(row.year)).attr("stroke-width", 3);
+                g.append("text").attr("x", 30).attr("y", 4).text(row.year);
+            });
+        }
+
+        for (const section of sections) {
+            drawMonthlyChart(
+                document.querySelector(`.monthly-chart[data-key="${section.key}"]`),
+                section.key,
+                section.rows,
+            );
+        }
+    })();
+  </script>
+{% endblock body %}
