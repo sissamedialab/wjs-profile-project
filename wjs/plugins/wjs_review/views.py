@@ -1010,7 +1010,7 @@ class SelectReviewerView(
     :py:class:`WjsEditorAssignment` relation with the current user.
     """
 
-    title = _("Select a reviewer")
+    title = _("Select/confirm a reviewer")
     model = ArticleWorkflow
     form_class = SelectReviewerForm
     context_object_name = "workflow"

@@ -17,7 +17,7 @@
   {% firstof "1" as submit_value %}
 {% elif form_type == "select" %}
   {% translate "Select" as select_label %}
-  {% translate "Select Reviewer" as page_title %}
+  {% translate "Select/confirm reviewer" as page_title %}
   {% url "wjs_select_reviewer" workflow.pk as form_url %}
   {% firstof "select-reviewer-form" as form_id %}
   {% firstof "reviewer" as update_name %}
