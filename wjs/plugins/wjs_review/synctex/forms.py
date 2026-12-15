@@ -25,7 +25,6 @@ from plugins.wjs_submission.models import (
     CollaborationRelation,
     SubmissionArticleFunding,
 )
-from plugins.wjs_submission.unique_check import check_article_unique
 from submission import models as submission_models
 from submission.models import Article
 from utils.management.commands.test_fire_event import create_fake_request
@@ -36,6 +35,9 @@ from wjs.jcom_profile.utils import get_eo_user, render_template_from_setting
 from .. import communication_utils
 from ..logic__production import reunite_divided_kwds
 from ..models import ArticleWorkflow, Message, MessageRecipients
+from ..unique_check import (
+    check_article_uniqueness_by_submission_status_and_section_in_all_journals,
+)
 
 if TYPE_CHECKING:
     from .logic import MetadataFromTeX
@@ -325,7 +327,9 @@ class SyncArxivForm(forms.Form):
             "title": article.title,
             "abstract": article.abstract,
         }
-        if not check_article_unique(
+        # The article is already in progress: only papers in progress or published block it, in any journal.
+        # Rejected / Not Suitable / withdrawn / unsubmitted papers do not (see wjs/specs#2973).
+        if not check_article_uniqueness_by_submission_status_and_section_in_all_journals(
             response_content=response_content,
             journal=article.journal,
             article_id=article.pk,
