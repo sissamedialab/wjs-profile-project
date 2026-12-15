@@ -815,7 +815,7 @@ class EditorSelected(BaseState):
         ArticleAction(
             permission=permissions.is_article_editor,
             name="assigns reviewer",
-            label="Select a reviewer",
+            label="Select/confirm a reviewer",
             view_name="wjs_select_reviewer",
         ),
         ArticleAction(
