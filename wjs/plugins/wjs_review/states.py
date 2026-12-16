@@ -433,7 +433,7 @@ class ArticleButton:
     custom_get_label: Optional[Callable] = None
     condition: Optional[Callable] = None
     button_class: str = "btn-outline-secondary"
-    target: str = "self"
+    target: str = "_self"
 
     def as_dict(self, workflow: "ArticleWorkflow", user: Account):
         """Return parameters needed to build the action button."""
