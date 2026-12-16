@@ -37,6 +37,7 @@ from django.utils import formats, timezone, translation
 from django.utils.timezone import localtime, now
 from events import logic as events_logic
 from faker import Faker
+from identifiers.models import Identifier
 from journal import models as journal_models
 from plugins.wjs_review.logic__production import reunite_divided_kwds
 from plugins.wjs_review.synctex.forms import (
@@ -45,6 +46,7 @@ from plugins.wjs_review.synctex.forms import (
     DeleteAuthorRecordForm,
     OrphanAuthorRow,
     RegistryFunder,
+    SyncArxivForm,
     SyncAuthorsForm,
     SyncCasDasForm,
     SyncCollaborationsForm,
@@ -5655,6 +5657,38 @@ def test_sync_texdb_license(article: Article):
         form = SyncLicenseForm(texdata, data={"action": "sync_license"})
         assert not form.is_valid(), f"Form should not validate with {data}"
         assert error in form.errors["license"][0], f"Unexpected errors {form.errors} for {data}"
+
+
+def _sync_arxiv_form(article: Article, other: Article, other_state: str, other_stage: str | None) -> SyncArxivForm:
+    """Return the arXiv sync form of ``article`` (TeX says v2) with ``other`` holding v1 of the same preprint."""
+    Identifier.objects.create(id_type="arxiv", identifier="2504.10562v1", article=article)
+    Identifier.objects.create(id_type="arxiv", identifier="2504.10562v1", article=other)
+    if other_stage:
+        other.stage = other_stage
+        other.save()
+    ArticleWorkflow.objects.filter(article=other).update(state=other_state)
+    texdata = MetadataFromTeX(workflow=article.articleworkflow)
+    texdata.data = {"arxiv_num": "2504.10562v2"}
+    return SyncArxivForm(texdata, data={"action": "sync_arxiv"})
+
+
+@pytest.mark.parametrize(
+    "other_state",
+    (ArticleWorkflow.ReviewStates.NOT_SUITABLE, ArticleWorkflow.ReviewStates.REJECTED),
+)
+@pytest.mark.django_db
+def test_sync_arxiv_not_blocked_by_ns_or_rejected(article: Article, submitted_article: Article, other_state: str):
+    """A Not Suitable or rejected paper with the same arXiv id does not block the sync of a paper in progress."""
+    form = _sync_arxiv_form(article, submitted_article, other_state, STAGE_REJECTED)
+    assert form.is_valid(), f"The sync should not be blocked by a {other_state} paper: {form.errors}"
+
+
+@pytest.mark.django_db
+def test_sync_arxiv_blocked_by_in_progress_other_version(article: Article, submitted_article: Article):
+    """A paper in progress with another version of the same arXiv id blocks the sync."""
+    form = _sync_arxiv_form(article, submitted_article, ArticleWorkflow.ReviewStates.EDITOR_SELECTED, None)
+    assert not form.is_valid(), "The sync should be blocked by a paper in progress with the same arXiv id"
+    assert "already exists" in form.errors["arxiv"][0], f"Unexpected errors {form.errors}"
 
 
 @pytest.mark.django_db

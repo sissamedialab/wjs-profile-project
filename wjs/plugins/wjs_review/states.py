@@ -433,7 +433,7 @@ class ArticleButton:
     custom_get_label: Optional[Callable] = None
     condition: Optional[Callable] = None
     button_class: str = "btn-outline-secondary"
-    target: str = "self"
+    target: str = "_self"
 
     def as_dict(self, workflow: "ArticleWorkflow", user: Account):
         """Return parameters needed to build the action button."""
@@ -815,7 +815,7 @@ class EditorSelected(BaseState):
         ArticleAction(
             permission=permissions.is_article_editor,
             name="assigns reviewer",
-            label="Select a reviewer",
+            label="Select/confirm a reviewer",
             view_name="wjs_select_reviewer",
         ),
         ArticleAction(

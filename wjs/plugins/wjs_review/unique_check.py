@@ -3,24 +3,27 @@ from journal.models import Journal
 from plugins.wjs_submission.unique_check import get_articles_matching_signature
 from submission.models import STAGE_UNSUBMITTED
 
-from .models import ArticleWorkflow, WjsSection
+from .models import ArticleWorkflow
 
 
 def check_article_uniqueness_by_submission_status_and_section(
     response_content: dict, journal: Journal, article_id: int
 ) -> bool:
     """
-    Check that article is unique by submission status and section.
+    Check that article is unique by submission status in the same journal.
 
     Checks:
     Conditions within the same journal -
           article with same arxiv id (ignore version number) AND/OR same title and same abstract
+          (ignoring markup, entities, whitespace and case)
     except
-          articles with different section (article type) AND status unsubmitted (ie: they have not completed step 8) OR
-                withdrawn / Not suitable OR
-          articles with same section AND status unsubmitted (ie: they have not completed step 8) OR withdrawn OR
-          articles which have been created by arxiv id check (current_step=0)
+          articles in unsubmitted (ie: they have not completed step 8) / withdrawn state OR
+          articles which have been created by arxiv id check (current_step=0) OR
           article with the same id (to avoid errors during submission continuation and revision)
+
+    Rejected and Not Suitable articles block a new submission, whatever their section (article type): the
+    "different section" exception of wjs/specs#1809 was dropped in wjs/specs#2973. The name of the function is kept
+    because it is referenced in the SUBMISSION_UNIQUENESS_CHECK setting.
 
     :param response_content: A dictionary containing 'arxiv_id', 'title',
         and 'abstract' keys to filter candidate articles.
@@ -33,27 +36,11 @@ def check_article_uniqueness_by_submission_status_and_section(
     :rtype: bool
     """
     filtered_articles = get_articles_matching_signature(response_content, journal)
-    sections = WjsSection.objects.filter(journal=journal)
     filtered_articles = filtered_articles.exclude(
-        # articles with different section (article type) AND status unsubmitted / withdrawn / Not suitable
-        (
-            (~Q(section__in=sections) & Q(stage=STAGE_UNSUBMITTED))
-            | Q(
-                articleworkflow__state__in=[
-                    ArticleWorkflow.ReviewStates.WITHDRAWN,
-                    ArticleWorkflow.ReviewStates.NOT_SUITABLE,
-                ]
-            )
-        )
-        |
-        # articles with same section AND status unsubmitted / withdrawn OR
-        (
-            (Q(section__in=sections) & Q(stage=STAGE_UNSUBMITTED))
-            | Q(articleworkflow__state=ArticleWorkflow.ReviewStates.WITHDRAWN)
-        )
-        |
+        Q(stage=STAGE_UNSUBMITTED)
+        | Q(articleworkflow__state=ArticleWorkflow.ReviewStates.WITHDRAWN)
         # If current step is 0, it's an article which just have been created via ArxivMicroservice
-        Q(current_step=0)
+        | Q(current_step=0)
     ).exclude(pk=article_id)
     return not filtered_articles.exists()
 
@@ -67,6 +54,7 @@ def check_article_uniqueness_by_submission_status_and_section_in_all_journals(
     Checks:
     Conditions among different journals -
         article with same arxiv id (ignore version number) AND/OR same title and same abstract
+        (ignoring markup, entities, whitespace and case)
     except
         articles in unsubmitted (ie: they have not completed step 8) / rejected / not suitable / withdrawn state
         article with the same id (to avoid errors during submission continuation and revision)
@@ -103,12 +91,10 @@ def check_article_uniqueness_by_submission_status_and_section_in_all_journals_co
     Check that article is unique by submission status and section in all journals.
 
     Checks:
-    Conditions within the same journal -
+    Conditions within the same journal (see check_article_uniqueness_by_submission_status_and_section) -
           article with same arxiv id (ignore version number) AND/OR same title and same abstract
     except
-          articles with different section (article type) AND status unsubmitted (ie: they have not completed step 8) OR
-                withdrawn / Not suitable OR
-          articles with same section AND status unsubmitted (ie: they have not completed step 8) OR withdrawn OR
+          articles in unsubmitted (ie: they have not completed step 8) / withdrawn state OR
           articles which have been created by arxiv id check (current_step=0)
 
     AND
