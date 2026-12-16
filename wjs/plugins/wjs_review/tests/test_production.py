@@ -76,8 +76,16 @@ from ..models import (
     MessageThread,
     WjsEditorAssignment,
 )
-from ..utils import tex_file_has_queries
-from ..views__production import TypesetterPending, TypesetterWorkingOn
+from ..utils import (
+    guess_typesetted_texfile_name,
+    tex_file_has_queries,
+    typesetting_file_stem,
+)
+from ..views__production import (
+    DownloadRevisionFiles,
+    TypesetterPending,
+    TypesetterWorkingOn,
+)
 from .conftest import (
     _accept_article,
     _assign_article,
@@ -925,6 +933,65 @@ def test_upload_allowed_after_galley_generation_completed(
             not article.articleworkflow.galley_generation_in_progress()
         ), f"{status.label}: should not be in progress"
         _upload_sources_without_galleys(article, fake_request, zip_with_tex_without_query(article))
+
+
+@pytest.mark.django_db
+def test_typesetting_file_names_use_uppercase_journal_code(article: Article, jquant_code: Callable):
+    """Typesetting filenames always use the uppercase journal code, whatever its casing (wjs/specs#3536)."""
+    jquant_code(article)
+    assert typesetting_file_stem(article) == f"JQUANT_{article.id}"
+    assert guess_typesetted_texfile_name(article) == f"JQUANT_{article.id}.tex"
+
+
+@pytest.mark.django_db
+def test_upload_accepts_uppercase_tex_name(
+    assigned_to_typesetter_article: Article,
+    fake_request: HttpRequest,
+    jquant_code: Callable,
+):
+    """A JQuant typesetter uploads JQUANT_<id>.tex (wjs/specs#3536)."""
+    article = assigned_to_typesetter_article
+    jquant_code(article)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zip_file:
+        zip_file.writestr(f"JQUANT_{article.id}.tex", "\\documentclass{article}")
+    upload = SimpleUploadedFile("sources.zip", archive.getvalue(), content_type="application/zip")
+
+    _upload_sources_without_galleys(article, fake_request, upload)
+
+    article.articleworkflow.refresh_from_db()
+    assert article.articleworkflow.production_flag_no_queries, "The uppercase TeX file should have been read"
+
+
+@pytest.mark.django_db
+def test_upload_refuses_journal_code_casing(
+    assigned_to_typesetter_article: Article,
+    fake_request: HttpRequest,
+    jquant_code: Callable,
+):
+    """The TeX file named after the journal code as is (JQuant_<id>.tex) is refused (wjs/specs#3536)."""
+    article = assigned_to_typesetter_article
+    jquant_code(article)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zip_file:
+        zip_file.writestr(f"JQuant_{article.id}.tex", "\\documentclass{article}")
+    upload = SimpleUploadedFile("sources.zip", archive.getvalue(), content_type="application/zip")
+
+    with pytest.raises(ValidationError) as error:
+        _upload_sources_without_galleys(article, fake_request, upload)
+
+    assert f"JQUANT_{article.id}.tex" in str(error.value)
+
+
+@pytest.mark.django_db
+def test_revision_archive_filename_uses_uppercase_code(assigned_to_typesetter_article: Article, jquant_code: Callable):
+    """The archive the typesetter downloads is named after the uppercase journal code (wjs/specs#3536)."""
+    article = assigned_to_typesetter_article
+    jquant_code(article)
+    view = DownloadRevisionFiles()
+    view.object = article.articleworkflow
+
+    assert view._get_revision_archive_filename() == f"JQUANT_{article.pk}_v1.zip"
 
 
 def _complete_typesetting_assignment(workflow: ArticleWorkflow) -> None:
@@ -2884,6 +2951,58 @@ def test_jcom_assistant_injection_non_200_raises(rfp_article: Article, eo_user: 
         with mock.patch("requests.post", return_value=mock_response):
             with pytest.raises(requests.exceptions.HTTPError, match="500"):
                 service._jcom_assistant_injection(source_file=io.BytesIO(b"tex"), data="{}")
+
+
+@pytest.mark.django_db
+def test_jcom_assistant_injection_uses_uppercase_name(
+    rfp_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+    jquant_code: Callable,
+):
+    """The TeX file sent to jcomassistant is named after the uppercase journal code (wjs/specs#3536)."""
+    jquant_code(rfp_article)
+    service = BeginPublication(workflow=rfp_article.articleworkflow, user=eo_user, request=fake_request)
+    mock_response = mock.Mock(status_code=200, text="tex")
+
+    with mock.patch("requests.post", return_value=mock_response) as mock_post:
+        service._jcom_assistant_injection(source_file=io.BytesIO(b"tex"), data="{}")
+
+    assert mock_post.call_args.kwargs["files"]["file"][0] == f"JQUANT_{rfp_article.id}.tex"
+
+
+@pytest.mark.django_db
+def test_begin_publication_reads_and_replaces_uppercase_source(
+    rfp_article: Article,
+    eo_user: Account,
+    fake_request: HttpRequest,
+    jquant_code: Callable,
+    tmp_path: Path,
+):
+    """
+    The publication reads JQUANT_<id>.tex and puts the prepared version in its place (wjs/specs#3536).
+
+    The prepared file must replace the original one: a second main TeX file would leave jcomassistant compiling
+    the one without the publication data.
+    """
+    jquant_code(rfp_article)
+    tex_name = f"JQUANT_{rfp_article.id}.tex"
+    source_zip = tmp_path / "sources.zip"
+    with zipfile.ZipFile(source_zip, "w") as zip_file:
+        zip_file.writestr(tex_name, b"A")
+        zip_file.writestr("other.bib", b"@article{}")
+    service = BeginPublication(workflow=rfp_article.articleworkflow, user=eo_user, request=fake_request)
+    service.source_files = source_zip
+
+    assert service._get_source_file().read() == b"A"
+
+    service._store_prepared_source(io.BytesIO(b"B"))
+
+    final_sources = rfp_article.articleworkflow.publication_galleys_source_file
+    assert final_sources.original_filename == f"JQUANT_{rfp_article.id}.zip"
+    with zipfile.ZipFile(final_sources.self_article_path()) as zip_file:
+        assert sorted(zip_file.namelist()) == sorted([tex_name, "other.bib"]), "No second TeX file expected"
+        assert zip_file.read(tex_name) == b"B"
 
 
 # ---------------------------------------------------------------------------

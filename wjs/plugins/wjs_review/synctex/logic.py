@@ -11,6 +11,7 @@ from django.utils.translation import gettext_lazy as _
 from typesetting.models import TypesettingAssignment
 
 from ..models import ArticleWorkflow
+from ..utils import guess_typesetted_texfile_name
 
 
 @dataclasses.dataclass
@@ -46,7 +47,7 @@ class MetadataFromTeX:
         # abstract should be the same in the two source files.
         tex_source_file = self._get_source_file()
         # JA refuses any upload that is not named *.tex and sent as text/plain (as for pubdata)
-        tex_source_name = f"{self.workflow.article.journal.code}_{self.workflow.article.id}.tex"
+        tex_source_name = guess_typesetted_texfile_name(self.workflow.article)
         files = {"file": (tex_source_name, tex_source_file, "text/plain")}
         url = f"{settings.JCOMASSISTANT_URL}texdata"
         response = requests.post(url=url, files=files, timeout=60)
@@ -87,7 +88,7 @@ class MetadataFromTeX:
             raise FileNotFoundError(msg)
         zip_source_file = zip_source_file.self_article_path()
 
-        tex_source_name = f"{self.workflow.article.journal.code}_{self.workflow.article.id}.tex"
+        tex_source_name = guess_typesetted_texfile_name(self.workflow.article)
 
         with zipfile.ZipFile(zip_source_file) as zip_file:
             if tex_source_name in zip_file.namelist():

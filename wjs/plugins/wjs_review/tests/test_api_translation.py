@@ -6,6 +6,7 @@ import io
 import json
 import zipfile
 from pathlib import Path
+from typing import Callable
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
@@ -30,6 +31,7 @@ from ..api.const import NOT_COMPILED_HEADER, ZIP_MEDIA_TYPE
 from ..api.logic import INVALID_REQUEST_CODE
 from ..api.logic__translation import find_translation
 from ..models import ArticleWorkflow
+from ..utils import typesetting_file_stem
 
 JA_URL = "http://jcomassistant.invalid/api/v2/"
 DOI = "10.22323/2.25010299"
@@ -46,7 +48,7 @@ INJECTED_MARK = b"% injected by the fake jcomassistant\n"
 
 
 def _stem(article: Article) -> str:
-    return f"{article.journal.code}_{article.pk}"
+    return typesetting_file_stem(article)
 
 
 def _sources(article: Article, extra: dict = None, without: tuple = (), spawn_ini: str = None) -> bytes:
@@ -356,11 +358,22 @@ def test_translation_galleys_refuses_incomplete_texdata(
 
 @pytest.mark.django_db
 @override_settings(JCOMASSISTANT_URL=JA_URL)
+@pytest.mark.parametrize("mixed_case_code", (False, True))
 def test_translation_galleys_of_a_paper_in_production(
-    client: Client, production_translated_article: Article, eo_user: JCOMProfile
+    client: Client,
+    production_translated_article: Article,
+    eo_user: JCOMProfile,
+    jquant_code: Callable,
+    mixed_case_code: bool,
 ):
-    """Before publication the data are simulated (as if the paper were published now), and nothing is saved."""
+    """Before publication the data are simulated (as if the paper were published now), and nothing is saved.
+
+    With a mixed-case journal code (JQuant), the sources are named after the uppercase one (wjs/specs#3536).
+    """
     article = production_translated_article
+    if mixed_case_code:
+        jquant_code(article)
+        _set_sources(article, _sources(article))
     Token.objects.create(user=eo_user.janeway_account, key="EOTOKEN")
     before = _snapshot(article)
     assert before["date_published"] is None
@@ -376,6 +389,7 @@ def test_translation_galleys_of_a_paper_in_production(
     assert injected["doi"] == article.get_doi()
     assert injected["volume"] and injected["issue"] and injected["counter"], injected
     assert parse_qs(urlparse(fake_ja.calls["galleys"]["url"]).query) == {"generate": ["pdf"]}
+    assert f'filename="{article.journal.code.upper()}_{article.pk}_eng_galleys.zip"' in response["Content-Disposition"]
     assert _snapshot(article) == before, "The simulation must not leave anything in the DB"
 
 

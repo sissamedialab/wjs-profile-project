@@ -31,7 +31,7 @@ from ..logic__production import (
 )
 from ..metadata_export.sftp import SFTPSendError
 from ..models import ArticleWorkflow
-from ..utils import guess_typesetted_texfile_name
+from ..utils import guess_typesetted_texfile_name, typesetting_file_stem
 
 logger = get_logger(__name__)
 Account = get_user_model()
@@ -152,7 +152,7 @@ class ReplaceSourceZipAndRegenerateGalleys:
         """
         article = self.workflow.article
         # Name the file as the publication process does, so that both look alike among the article's files.
-        self.source_zip.name = f"{article.journal.code}_{article.pk}.zip"
+        self.source_zip.name = f"{typesetting_file_stem(article)}.zip"
 
         if current_source := self.workflow.publication_galleys_source_file:
             return files.overwrite_file(

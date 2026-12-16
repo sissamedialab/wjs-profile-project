@@ -5,7 +5,7 @@ import zipfile
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from unittest import mock
 
 import pytest
@@ -28,6 +28,7 @@ from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.http import HttpRequest
+from django.urls import get_script_prefix, set_script_prefix
 from django.utils import timezone
 from events import logic as events_logic
 from identifiers.models import Identifier
@@ -1203,3 +1204,27 @@ def user_for_role(create_jcom_user: Callable, eo_group: Group, journal: Journal)
         return user.janeway_account
 
     return _create
+
+
+@pytest.fixture
+def jquant_code() -> Iterator[Callable[[Article], Journal]]:
+    """
+    Return a function that gives the article's journal a mixed-case code, as JQuant has (wjs/specs#3536).
+
+    The test journal code ("JCOM") is already uppercase, so it cannot tell apart the journal code from its
+    uppercase version used in the typesetting filenames.
+    """
+
+    def _rename(article: Article) -> Journal:
+        journal = article.journal
+        old_prefix = f"/{journal.code}/"
+        journal.code = "JQuant"
+        journal.save()
+        # Janeway routes journals by path: keep reverse() pointing to the renamed journal
+        if get_script_prefix() == old_prefix:
+            set_script_prefix(f"/{journal.code}/")
+        return journal
+
+    script_prefix = get_script_prefix()
+    yield _rename
+    set_script_prefix(script_prefix)

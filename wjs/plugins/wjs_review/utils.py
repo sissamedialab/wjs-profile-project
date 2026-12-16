@@ -71,9 +71,20 @@ def get_tex_source_file_path_from_archive(source_files_archive, tex_source_name:
     return tempdir
 
 
+def typesetting_file_stem(article: Article) -> str:
+    """
+    Return the stem of the article's typesetting filenames, e.g. ``JQUANT_123``.
+
+    It uses the uppercase journal code, whatever the casing of :py:attr:`Journal.code` (e.g. ``JQuant``), so that
+    typesetting tools can rely on a single naming rule (wjs/specs#3536).
+    Note that :py:attr:`ArticleWorkflow.preprint_id` keeps the journal code as it is.
+    """
+    return f"{article.journal.code.upper()}_{article.id}"
+
+
 def guess_typesetted_texfile_name(article: Article) -> str:
-    tex_source_name = f"{article.journal.code}_{article.id}.tex"
-    return tex_source_name
+    """Return the name of the main TeX file in the typesetter's archive, e.g. ``JQUANT_123.tex``."""
+    return f"{typesetting_file_stem(article)}.tex"
 
 
 def tex_file_has_queries(tex_file: IO) -> bool:

@@ -4671,8 +4671,18 @@ def test_reunite_divided_kwds(
 
 
 @pytest.mark.django_db
-def test_metadata_from_tex_posts_the_tex_file_as_text_plain(article: submission_models.Article):
-    """JA's /api/v2/texdata refuses any upload that is not a *.tex file sent as text/plain (jcomassistant !79)."""
+@pytest.mark.parametrize("mixed_case_code", (False, True))
+def test_metadata_from_tex_posts_the_tex_file_as_text_plain(
+    article: submission_models.Article,
+    jquant_code: Callable,
+    mixed_case_code: bool,
+):
+    """JA's /api/v2/texdata refuses any upload that is not a *.tex file sent as text/plain (jcomassistant !79).
+
+    The file is named after the uppercase journal code, e.g. JQUANT_123.tex for JQuant (wjs/specs#3536).
+    """
+    if mixed_case_code:
+        jquant_code(article)
     texdata = MetadataFromTeX(workflow=article.articleworkflow)
     response = requests.models.Response()
     response.status_code = 200
@@ -4687,7 +4697,7 @@ def test_metadata_from_tex_posts_the_tex_file_as_text_plain(article: submission_
 
     assert data == {"title": "A title"}, "The metadata should be returned"
     assert mocked_post.call_args.kwargs["files"]["file"] == (
-        f"{article.journal.code}_{article.pk}.tex",
+        f"{article.journal.code.upper()}_{article.pk}.tex",
         tex_source,
         "text/plain",
     ), "The TeX file must be named *.tex and sent as text/plain"
@@ -6135,11 +6145,19 @@ def test_sync_texdb_schema_version_warning(article: Article, method: str, data: 
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("mixed_case_code", (False, True))
 def test_typesetting_rounds_and_assignments_with_files(
     article: Article,
     create_jcom_user: Callable[[Optional[str]], JCOMProfile],
+    jquant_code: Callable,
+    mixed_case_code: bool,
 ):
-    """Test creating TypesettingRounds and TypesettingAssignments with zip files containing tex content."""
+    """Test creating TypesettingRounds and TypesettingAssignments with zip files containing tex content.
+
+    The TeX file is named after the uppercase journal code, e.g. JQUANT_123.tex for JQuant (wjs/specs#3536).
+    """
+    if mixed_case_code:
+        jquant_code(article)
     # Create a typesetter user
     typesetter = create_jcom_user("typesetter")
     typesetter.add_account_role("typesetter", article.journal)
@@ -6164,7 +6182,7 @@ def test_typesetting_rounds_and_assignments_with_files(
         assignments.append(assignment)
 
     # Create zip files with tex content
-    tex_file_name = f"{article.journal.code}_{article.id}.tex"
+    tex_file_name = f"{article.journal.code.upper()}_{article.id}.tex"
     # First assignment, tex file contains "A"
     with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as temp_zip1:
         with zipfile.ZipFile(temp_zip1, "w") as zip_file:

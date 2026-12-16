@@ -59,6 +59,7 @@ from .permissions import (
     is_article_typesetter,
 )
 from .states import BaseState
+from .utils import typesetting_file_stem
 from .views import ArticleWorkflowBaseMixin, BaseRelatedViewsMixin
 
 if TYPE_CHECKING:
@@ -212,10 +213,10 @@ class DownloadRevisionFiles(AuthenticatedUserPassesTest, View):
         return service
 
     def _get_revision_archive_filename(self) -> str:
-        """Return the filename for the archive."""
+        """Return the filename for the archive, e.g. ``JQUANT_123_v1.zip`` (uppercase journal code, wjs/specs#3536)."""
         typesetting_round = self.object.article.typesettinground_set.first()
 
-        return f"{self.object.preprint_id}_v{typesetting_round.round_number}.zip"
+        return f"{typesetting_file_stem(self.object.article)}_v{typesetting_round.round_number}.zip"
 
     def get(self, *args, **kwargs):
         """Serve the archive for download using HttpResponse."""
