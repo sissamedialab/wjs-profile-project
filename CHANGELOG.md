@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.23] - 2026-12-16
+
+- [specs#3562: Article page buttons open in a new tab instead of the same one (ArticleButton target "self")](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3562) — fix(wjs_review): open the article page buttons in the same tab (!1694)
+- [specs#3519: evaluate use wjs stats page + AI for journals reporting in place of Metabase](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3519) — wjs_stats: add yearly general statistics page (submitted, published, rejected,... (!1677)
+- [specs#3542: Reword "Select a reviewer" -> "Select/confirm reviewer"](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3542) — Reword select reviewer link text and title (!1689)
+- [specs#2973: Block new submission of Not Suitable manuscripts](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/2973) — fix(unique-check): block resubmission of Not Suitable papers (!1666)
+
 ## [2.1.22] - 2026-12-14
 
 - [specs#3389: As EO I need to ask the author to resubmit a held IoP submission ("Requires resubmission" flow)](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3389) — feat(wjs_review): hold new IoP submissions for the EO check (!1646)
