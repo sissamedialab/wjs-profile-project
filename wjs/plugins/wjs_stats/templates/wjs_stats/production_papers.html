@@ -1,0 +1,116 @@
+{% extends "admin/core/base.html" %}
+{% block title %}
+  WJS Stats - Papers in production
+{% endblock title %}
+{% block css %}
+  <style type="text/css" media="screen">
+    table.production-papers {
+        width: auto;
+    }
+    table.production-papers td,
+    table.production-papers th {
+        padding: 0.2em 0.8em;
+    }
+    table.production-papers td.number {
+        text-align: right;
+    }
+    table.production-papers td.not-confirmed {
+        color: #888;
+    }
+  </style>
+{% endblock css %}
+{% block body %}
+  <section>
+    {# poor-man nav #}
+    <div>
+      <a href="{% url 'wjs_stats_manager' %}">Back to Stats</a>
+    </div>
+  </section>
+  <h2>{{ journal.code }} - papers in production</h2>
+  <p>
+    Papers in the production states (from "Accepted" to "Ready for publication"), with their access mode.
+    {% if requires_confirmation %}
+      "Publisher confirmed" tells whether the "Publisher confirmed paper is publishable" action was used.
+    {% endif %}
+  </p>
+  <h3>Summary</h3>
+  <table class="production-papers">
+    <thead>
+      <tr>
+        <th>State</th>
+        <th>Papers</th>
+        {% if requires_confirmation %}<th>Publisher confirmed</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in summary %}
+        <tr>
+          <td>{{ row.state }}</td>
+          <td class="number">{{ row.total }}</td>
+          {% if requires_confirmation %}<td class="number">{{ row.confirmed }}</td>{% endif %}
+        </tr>
+      {% endfor %}
+      <tr>
+        <th>Total</th>
+        <th>{{ summary_total }}</th>
+        {% if requires_confirmation %}<th>{{ summary_confirmed }}</th>{% endif %}
+      </tr>
+    </tbody>
+  </table>
+  <h3>Papers</h3>
+  {% if requires_confirmation %}
+    <p>
+      Show:
+      {% if confirmed_filter == "" %}
+        <strong>all</strong>
+      {% else %}
+        <a href="?">all</a>
+      {% endif %}
+      |
+      {% if confirmed_filter == "yes" %}
+        <strong>publisher confirmed</strong>
+      {% else %}
+        <a href="?confirmed=yes">publisher confirmed</a>
+      {% endif %}
+      |
+      {% if confirmed_filter == "no" %}
+        <strong>not confirmed yet</strong>
+      {% else %}
+        <a href="?confirmed=no">not confirmed yet</a>
+      {% endif %}
+      ({{ papers|length }} paper{{ papers|length|pluralize }})
+    </p>
+  {% endif %}
+  <table class="production-papers">
+    <thead>
+      <tr>
+        <th>Preprint ID</th>
+        <th>Access mode</th>
+        <th>State</th>
+        {% if requires_confirmation %}<th>Publisher confirmed</th>{% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for workflow in papers %}
+        <tr>
+          <td>
+            <a href="{{ workflow.get_absolute_url }}">{{ workflow.preprintid|default:workflow.preprint_id }}</a>
+          </td>
+          <td>{{ workflow.access_mode|default:"-" }}</td>
+          <td>{{ workflow.get_state_display }}</td>
+          {% if requires_confirmation %}
+            {% if workflow.production_flag_iop_ready %}
+              <td>yes</td>
+            {% else %}
+              <td class="not-confirmed">no</td>
+            {% endif %}
+          {% endif %}
+        </tr>
+      {% empty %}
+        <tr>
+          <td colspan="4">No papers.</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock body %}
