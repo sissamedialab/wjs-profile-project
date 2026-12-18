@@ -1,0 +1,80 @@
+{% extends "admin/core/base.html" %}
+{% block title %}
+  WJS Stats - Typesetter payments
+{% endblock title %}
+{% block css %}
+  <style type="text/css" media="screen">
+    table.typesetter-payments {
+        width: auto;
+    }
+    .typesetter-payments-form input,
+    .typesetter-payments-form select {
+        width: auto;
+    }
+  </style>
+{% endblock css %}
+{% block body %}
+  <section>
+    {# poor-man nav #}
+    <div>
+      <a href="{% url 'wjs_stats_manager' %}">Back to Stats</a>
+    </div>
+  </section>
+  <section>
+    <h2>Typesetter payments</h2>
+    <p>
+      Papers sent to the author for proofreading <strong>for the first time</strong> in the
+      period. Each paper counts once, for the typesetter who sent it; file uploads and later proofreading rounds are
+      not counted.
+    </p>
+    <form method="get" class="typesetter-payments-form">
+      {{ form.as_p }}
+      <button type="submit" class="button small">Show</button>
+    </form>
+    {% if form.is_valid %}
+      <h3>Total: {{ papers|length }}</h3>
+      {% if papers %}
+        <table class="typesetter-payments" border="1">
+          <thead>
+            <tr>
+              <th>Typesetter</th>
+              <th>Journal</th>
+              <th>Papers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for total in totals %}
+              <tr>
+                <td>{{ total.typesetter|default:"(unknown)" }}</td>
+                <td>{{ total.journal }}</td>
+                <td>{{ total.papers }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <table class="typesetter-payments" border="1">
+          <thead>
+            <tr>
+              <th>Typesetter</th>
+              <th>Paper</th>
+              <th>Title</th>
+              <th>First sent to proofreading</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for paper in papers %}
+              <tr>
+                <td>{{ paper.typesetter|default:"(unknown)" }}</td>
+                <td>
+                  <a href="{{ paper.url }}">{{ paper.preprint_id }}</a>
+                </td>
+                <td>{{ paper.title|striptags }}</td>
+                <td>{{ paper.first_sent|date:"Y-m-d" }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% endif %}
+    {% endif %}
+  </section>
+{% endblock body %}
