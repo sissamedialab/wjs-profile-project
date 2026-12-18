@@ -31,7 +31,7 @@ from django_q.brokers.redis_broker import Redis as RedisBroker
 from django_q.conf import Conf
 from django_q.signing import SignedPackage
 from django_q.status import Stat
-from identifiers.models import CrossrefStatus
+from identifiers.models import CrossrefStatus, Identifier
 from journal.models import Issue, Journal
 from requests.auth import HTTPBasicAuth
 from submission.models import Article, Keyword, KeywordArticle, Section
@@ -51,6 +51,7 @@ Account = get_user_model()
 logger = get_logger(__name__)
 
 try:
+    from plugins.wjs_review.logic import states_when_article_is_considered_in_production
     from plugins.wjs_review.models import ArticleWorkflow
 except ImportError:
     logger.warning("Plugin wjs-review not installed. Some stats not available; some links might break!")
@@ -1199,6 +1200,83 @@ class GeneralStatsView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
                 "chart_data": [{k: row[k] for k in ("year", "submitted", "published", "rejected")} for row in years],
                 "monthly": monthly,
                 "month_names": list(calendar.month_abbr)[1:],
+            },
+        )
+        return context
+
+
+class ProductionPapersView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
+    """Papers of the current journal in production, with their access mode and state.
+
+    For journals that need the publisher's green light before publication
+    (WJS_JOURNALS_REQUIRING_PUBLISHER_CONFIRMATION, i.e. JCAP), also tell whether the EO already used the
+    "Publisher confirmed paper is publishable" action, so that the EO can estimate how many papers can be published
+    soon (wjs/wjs-help#244).
+    """
+
+    template_name = "wjs_stats/production_papers.html"
+    CONFIRMED_FILTERS = {"yes": True, "no": False}
+
+    def test_func(self):
+        """Verify that only staff can see this."""
+        return self.request.user.is_staff
+
+    def get_context_data(self, **kwargs):
+        """Add the papers in production and a per-state summary."""
+        journal = self.request.journal
+        if journal is None:
+            raise Http404("Production papers are available only in a journal")
+        context = super().get_context_data(**kwargs)
+        # Same "in production" as the rest of wjs_review (from Accepted to Ready for publication), in workflow order.
+        states = states_when_article_is_considered_in_production
+        requires_confirmation = journal.code in settings.WJS_JOURNALS_REQUIRING_PUBLISHER_CONFIRMATION
+
+        in_production = ArticleWorkflow.objects.filter(article__journal=journal, state__in=states)
+
+        # Summary on all the papers in production, before the "confirmed" filter of the list.
+        counts = {
+            row["state"]: row
+            for row in in_production.order_by()
+            .values("state")
+            .annotate(total=Count("pk"), confirmed=Count("pk", filter=Q(production_flag_iop_ready=True)))
+        }
+        summary = [
+            {
+                "state": state.label,
+                "total": counts.get(state.value, {}).get("total", 0),
+                "confirmed": counts.get(state.value, {}).get("confirmed", 0),
+            }
+            for state in states
+        ]
+
+        workflows = in_production.select_related("article__submission_data__access_mode").annotate(
+            preprintid=Subquery(
+                Identifier.objects.filter(article=OuterRef("article"), id_type="preprintid")
+                .order_by("pk")
+                .values("identifier")[:1]
+            )
+        )
+        confirmed_filter = self.request.GET.get("confirmed", "")
+        if requires_confirmation and confirmed_filter in self.CONFIRMED_FILTERS:
+            workflows = workflows.filter(production_flag_iop_ready=self.CONFIRMED_FILTERS[confirmed_filter])
+        else:
+            confirmed_filter = ""
+
+        state_order = {state.value: position for position, state in enumerate(states)}
+        papers = sorted(workflows, key=lambda workflow: (state_order[workflow.state], workflow.article_id))
+        for workflow in papers:
+            submission_data = getattr(workflow.article, "submission_data", None)
+            workflow.access_mode = submission_data.access_mode if submission_data else None
+
+        context.update(
+            {
+                "journal": journal,
+                "requires_confirmation": requires_confirmation,
+                "confirmed_filter": confirmed_filter,
+                "summary": summary,
+                "summary_total": sum(row["total"] for row in summary),
+                "summary_confirmed": sum(row["confirmed"] for row in summary),
+                "papers": papers,
             },
         )
         return context
