@@ -1,0 +1,95 @@
+{% extends "admin/core/base.html" %}
+{% load i18n static %}
+{% block title %}
+  WJS Stats - Accepted TA papers
+{% endblock title %}
+{% block body %}
+  {% translate "Copy" as copy_label %}
+  {% translate "Copied" as copied_label %}
+  {% translate "Copy failed: please select the text manually." as copy_error %}
+  <section>
+    {# poor-man nav #}
+    <div>
+      <a href="{% url "wjs_stats_manager" %}">Back to Stats</a>
+    </div>
+  </section>
+  <section>
+    <h2>{% translate "Accepted TA papers" %}</h2>
+    <p>
+      {% blocktranslate trimmed %}
+        Accepted papers with the transformative-agreement access mode.
+        The "Copy" button copies the row, so that it can be pasted into a spreadsheet, one value per cell.
+      {% endblocktranslate %}
+    </p>
+    <table border="1" id="ta-papers">
+      <thead>
+        <tr>
+          {% for header in column_headers %}<th>{{ header }}</th>{% endfor %}
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+          <tr data-copy-root>
+            <td>{{ row.corresponding_author }}</td>
+            <td>{{ row.institution_1 }}</td>
+            <td>{{ row.country_1 }}</td>
+            <td>{{ row.institution_2 }}</td>
+            <td>{{ row.country_2 }}</td>
+            <td>{{ row.email }}</td>
+            <td>{{ row.title|safe }}</td>
+            <td>{{ row.journal }}</td>
+            <td>{{ row.article_type }}</td>
+            <td>
+              <a href="{% url "wjs_article_details" row.workflow.pk %}">{{ row.preprint_number }}</a>
+            </td>
+            <td>{{ row.empty }}</td>
+            <td>
+              {% comment %}
+                The copy source is a one-row table: spreadsheets paste its cells into separate cells (text/html), and
+                its plain text is tab-separated (text/plain). The click is handled by js/clipboard_copy.js (wjs_review).
+                Column J links to the paper's status page with an absolute URL, so that the link keeps working in the
+                spreadsheet. Column K, empty on the page, is filled with the date-time of the copy (data-copy-now).
+                Keep these cells in the order of ta_papers.COLUMN_HEADERS.
+              {% endcomment %}
+              <template data-ta-row-source>
+                <table>
+                  <tbody>
+                    <tr>
+                      <td>{{ row.corresponding_author }}</td>
+                      <td>{{ row.institution_1 }}</td>
+                      <td>{{ row.country_1 }}</td>
+                      <td>{{ row.institution_2 }}</td>
+                      <td>{{ row.country_2 }}</td>
+                      <td>{{ row.email }}</td>
+                      <td>{{ row.title|striptags }}</td>
+                      <td>{{ row.journal }}</td>
+                      <td>{{ row.article_type }}</td>
+                      <td><a href="{{ row.workflow.url }}">{{ row.preprint_number }}</a></td>
+                      <td data-copy-now></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </template>
+              <button type="button"
+                      class="button tiny secondary"
+                      data-copy-source="template[data-ta-row-source]"
+                      data-copy-label="{{ copy_label }}"
+                      data-copied-label="{{ copied_label }}">
+                <span data-copy-label-text>{{ copy_label }}</span>
+              </button>
+              <span role="alert" data-copy-error hidden>{{ copy_error }}</span>
+            </td>
+          </tr>
+        {% empty %}
+          <tr>
+            <td colspan="{{ column_headers|length|add:1 }}">{% translate "No accepted TA papers." %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endblock body %}
+{% block js %}
+  <script src="{% static "js/clipboard_copy.js" %}"></script>
+{% endblock js %}

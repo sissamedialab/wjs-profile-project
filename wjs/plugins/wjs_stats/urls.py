@@ -57,4 +57,5 @@ urlpatterns = [
         views.KeywordsUsageChart.as_view(),
         name="wjs_stats_keywords_usage",
     ),
+    path("ta-papers/", views.TAPapersView.as_view(), name="wjs-stats-ta-papers"),
 ]

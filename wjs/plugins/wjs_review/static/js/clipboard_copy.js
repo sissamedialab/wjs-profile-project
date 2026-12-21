@@ -11,6 +11,9 @@
  * button's closest `[data-copy-root]` ancestor, not on the whole document, so the same content can be rendered more
  * than once on a page (no ids to keep unique) and every button copies its own. The clipboard receives both
  * `text/html` (formatting preserved for rich-text targets) and `text/plain` (for plain-text editors).
+ *
+ * Any `[data-copy-now]` element inside the <template> is filled with the current local date-time ("YYYY-MM-DD HH:MM",
+ * a format spreadsheets read as a date-time) at the moment of the copy; the page itself is not changed.
  */
 (function () {
   "use strict";
@@ -18,6 +21,15 @@
   const FEEDBACK_MS = 2000;
   const BLOCK_SELECTOR = "p, div, ul, ol, li, br, h1, h2, h3, h4, h5, h6, table, blockquote, pre";
   const timers = new WeakMap();
+
+  /** Return the current local date-time as "YYYY-MM-DD HH:MM". */
+  function now() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, "0");
+    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return `${date} ${time}`;
+  }
 
   /**
    * Return the HTML and the plain text of the content of a <template>.
@@ -28,6 +40,10 @@
   function extractContent(template) {
     const holder = document.createElement("div");
     holder.appendChild(template.content.cloneNode(true));
+    const timestamp = now();
+    holder.querySelectorAll("[data-copy-now]").forEach(element => {
+      element.textContent = timestamp;
+    });
     /* Legacy notes may be plain text with raw newlines and no tags: keep their line breaks. */
     if (!holder.querySelector(BLOCK_SELECTOR)) {
       holder.innerHTML = holder.innerHTML.replace(/\r?\n/g, "<br>");
