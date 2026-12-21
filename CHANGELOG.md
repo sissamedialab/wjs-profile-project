@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.1.25] - 2026-12-21
+
+- [specs#1962: New (2027) Production workflow for IoP journals](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1962) — feat(wjs_stats): add list of accepted TA papers with per-row copy button (!1701)
+- [specs#3578: As EO I want a list of TA papers and their metadata for easy copy-paste into a shared spreadsheet](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3578) — feat(wjs_stats): add list of accepted TA papers with per-row copy button (!1701)
+
 ## [2.1.24] - 2026-12-21
 
 - [specs#3537: As a typ manager i need to have payment stats for each month](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3537) — feat(wjs_stats): add typesetter payments page (specs#3537) (!1699)
