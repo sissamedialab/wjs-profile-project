@@ -5,6 +5,7 @@ from core.models import Account
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.db.models import Exists, OuterRef, Q, QuerySet, Subquery
+from plugins.wjs_submission.settings import OA_CODE_TA
 from review.models import ReviewAssignment, ReviewRound
 from submission.models import Article
 
@@ -26,6 +27,19 @@ class ArticleWorkflowQuerySet(models.QuerySet):
         :py:func:`communication_utils.get_messages_related_to_me`.
         """
         return self.exclude(Q(article__frozenauthor__author=user) | Q(article__correspondence_author=user))
+
+    def accepted_transformative_agreement(self, journal: "Journal") -> "ArticleWorkflowQuerySet":
+        """Keep the accepted workflows of the journal whose article has the transformative-agreement access mode.
+
+        These are the "maybe-TA" papers whose data the EO shares with the publisher (wjs/specs#3578).
+        """
+        from .models import ArticleWorkflow
+
+        return self.filter(
+            article__journal=journal,
+            state=ArticleWorkflow.ReviewStates.ACCEPTED,
+            article__submission_data__access_mode__code=OA_CODE_TA,
+        )
 
     def _active_ac_exists(self, user: Account, journal: "Journal") -> Exists:
         """Return the condition "the user has an active attention condition on the workflow's article".

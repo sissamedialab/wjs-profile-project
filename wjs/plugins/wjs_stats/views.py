@@ -40,6 +40,7 @@ from utils.logger import get_logger
 
 from wjs.jcom_profile import constants
 from wjs.jcom_profile.models import StaffWorkloadParameters
+from wjs.jcom_profile.permissions import has_admin_role
 
 from .forms import FilterForm, TypesetterPaymentsForm
 from .plugin_settings import GROUP_ACCOUNTING
@@ -53,6 +54,9 @@ logger = get_logger(__name__)
 try:
     from plugins.wjs_review.logic import states_when_article_is_considered_in_production
     from plugins.wjs_review.models import ArticleWorkflow
+
+    from .ta_papers import COLUMN_HEADERS as TA_PAPERS_COLUMN_HEADERS
+    from .ta_papers import TAPaperRow
 except ImportError:
     logger.warning("Plugin wjs-review not installed. Some stats not available; some links might break!")
 
@@ -1381,4 +1385,38 @@ class TypesetterPaymentsView(LoginRequiredMixin, UserPassesTestMixin, TemplateVi
                 )
                 total["papers"] += 1
             context.update({"papers": papers, "totals": list(totals.values())})
+        return context
+
+
+class TAPapersView(LoginRequiredMixin, UserPassesTestMixin, ListView):
+    """Accepted TA papers, with the data the EO copies into the spreadsheet shared with the publisher.
+
+    Quick and dirty, waiting for wjs/specs#1962 (see wjs/specs#3578).
+    """
+
+    template_name = "wjs_stats/ta_papers.html"
+    context_object_name = "workflows"
+
+    def test_func(self):
+        """Allow access only to EO (or staff)."""
+        return has_admin_role(self.request.journal, self.request.user)
+
+    def get_queryset(self):
+        """Return the accepted TA papers of the journal, oldest acceptance first."""
+        return (
+            ArticleWorkflow.objects.accepted_transformative_agreement(self.request.journal)
+            .select_related(
+                "article__correspondence_author",
+                "article__journal",
+                "article__section",
+                "article__submission_data__affiliation__organization",
+            )
+            .order_by("article__date_accepted", "pk")
+        )
+
+    def get_context_data(self, **kwargs):
+        """Add the column headers and the rows."""
+        context = super().get_context_data(**kwargs)
+        context["column_headers"] = TA_PAPERS_COLUMN_HEADERS
+        context["rows"] = [TAPaperRow.from_workflow(workflow) for workflow in context["workflows"]]
         return context
