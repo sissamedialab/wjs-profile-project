@@ -42,6 +42,7 @@ from ..logic__production import (
 )
 from ..metadata_export.sftp import SFTPSendError
 from ..models import ArticleWorkflow, Message
+from ..utils import guess_typesetted_texfile_name
 from .test_helpers import (
     MOCK_BUNDLE_NAME,
     ThreadedHTTPServer,
@@ -899,7 +900,7 @@ def _sources_zip(article: Article, tex_name: str = None) -> bytes:
     """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(tex_name or f"{article.articleworkflow.preprint_id}.tex", "\\documentclass{article}")
+        archive.writestr(tex_name or guess_typesetted_texfile_name(article), "\\documentclass{article}")
         archive.writestr("figure.png", "not really a png")
     return buffer.getvalue()
 
@@ -955,6 +956,30 @@ def test_api_article_zip_put_replaces_sources_and_regenerates_galleys(
     assert all(article.galley_set.values_list("public", flat=True))
     article.refresh_from_db()
     assert article.render_galley.pk in galleys_after
+
+
+@pytest.mark.django_db
+def test_api_article_zip_put_uses_uppercase_journal_code(
+    client: Client,
+    published_article: Article,
+    eo_user: JCOMProfile,
+    http_server: ThreadedHTTPServer,
+    jquant_code,
+):
+    """The sources of a JQuant paper carry JQUANT_<id>.tex and are stored as JQUANT_<id>.zip (wjs/specs#3536)."""
+    article = published_article
+    jquant_code(article)
+    Token.objects.create(user=eo_user.janeway_account, key="GOODTOKEN")
+
+    response = _put_zip(client, article, _sources_zip(article, tex_name=f"JQuant_{article.pk}.tex"))
+    assert response.status_code == 400, response.content
+    assert f"JQUANT_{article.pk}.tex" in response.json()["error"]["message"]
+
+    with override_settings(JCOMASSISTANT_URL=_jcomassistant_url(http_server)):
+        response = _put_zip(client, article, _sources_zip(article, tex_name=f"JQUANT_{article.pk}.tex"))
+    assert response.status_code == 200, response.content
+    article.articleworkflow.refresh_from_db()
+    assert article.articleworkflow.publication_galleys_source_file.original_filename == f"JQUANT_{article.pk}.zip"
 
 
 @pytest.mark.django_db
@@ -1145,12 +1170,11 @@ def test_api_article_zip_put_refuses_another_article_sources(
     assert response.status_code == 400, response.content
     error = response.json()["error"]
     assert error["code"] == "BAD_REQUEST"
-    assert f"{workflow.preprint_id}.tex" in error["message"]
+    assert guess_typesetted_texfile_name(article) in error["message"]
 
     # An archive nesting this article's sources in a folder is refused too, and says so.
-    response = _put_zip(
-        client, article, _sources_zip(article, tex_name=f"{workflow.preprint_id}/{workflow.preprint_id}.tex")
-    )
+    tex_name = guess_typesetted_texfile_name(article)
+    response = _put_zip(client, article, _sources_zip(article, tex_name=f"{workflow.preprint_id}/{tex_name}"))
     assert response.status_code == 400, response.content
     assert "at its root" in response.json()["error"]["message"]
 

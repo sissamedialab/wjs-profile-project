@@ -2509,10 +2509,7 @@ class BeginPublication:
         Defaults to replacing the tex source file (i.e. the file name will be something like JCOM_123.tex).
         """
         # TODO: talk with Elia about the opportunity of buildind a "texfile utils" library with similar functions
-        # TODO: refactor with utils.guess_tex_filename()
-        file_name = (
-            f"{self.workflow.article.journal.code}_{self.workflow.article.id}.tex" if file_name is None else file_name
-        )
+        file_name = guess_typesetted_texfile_name(self.workflow.article) if file_name is None else file_name
         _tempfiledesc, tempfilename = tempfile.mkstemp(dir=self.source_files.parent)
         originalfile_was_in_archive = False
         with zipfile.ZipFile(self.source_files, "r") as original_zip:
@@ -2597,7 +2594,7 @@ class BeginPublication:
 
         """
         url = f"{settings.JCOMASSISTANT_URL}pubdata"
-        file_name = f"{self.workflow.article.journal.code}_{self.workflow.article.id}.tex"
+        file_name = guess_typesetted_texfile_name(self.workflow.article)
         files = {"file": (file_name, source_file, "text/plain")}
         data_payload = {"data": data}
         logger.debug(f"Contacting jcomassistant service at {url}...")
@@ -2614,8 +2611,7 @@ class BeginPublication:
         Return the main TeX file, the one that contains the LaTeX preamble.
         """
         # TODO: talk with Elia on the opportunity of buildind a "texfile utils" library with similar functions
-        # TODO: refactor with utils.guess_tex_filename()
-        tex_source_name = f"{self.workflow.article.journal.code}_{self.workflow.article.id}.tex"
+        tex_source_name = guess_typesetted_texfile_name(self.workflow.article)
         # TODO: ask Elia: is zip-file correct? should it be tar.gz? maybe both?
         with zipfile.ZipFile(self.source_files) as zip_file:
             if tex_source_name not in zip_file.namelist():

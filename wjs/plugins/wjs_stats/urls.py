@@ -22,6 +22,8 @@ urlpatterns = [
         name="wjs_stats_double_accounts",
     ),
     path("general-stats/", views.GeneralStatsView.as_view(), name="wjs_stats_general_stats"),
+    path("production-papers/", views.ProductionPapersView.as_view(), name="wjs_stats_production_papers"),
+    path("typesetter-payments/", views.TypesetterPaymentsView.as_view(), name="wjs_stats_typesetter_payments"),
     path("orcids/", views.OrcidsStatsView.as_view(), name="wjs_stats_orcids"),
     path("package-versions/", views.PackageVersionsView.as_view(), name="wjs_stats_package_versions"),
     path("qcluster-queue/", views.QClusterQueueView.as_view(), name="wjs_stats_qcluster_queue"),

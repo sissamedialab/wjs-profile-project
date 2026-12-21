@@ -5,7 +5,7 @@ import csv
 import json
 import subprocess
 from collections import namedtuple
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from importlib import metadata as importlib_metadata
 from io import BytesIO
 from pathlib import Path
@@ -21,7 +21,7 @@ from django.db import connection
 from django.db.models import Count, Min, OuterRef, Q, Subquery
 from django.db.models.functions import Lower, TruncMonth
 from django.http import FileResponse, Http404, HttpResponse
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.utils.timezone import localtime, now
 from django.views.generic import ListView, TemplateView, View
@@ -31,7 +31,7 @@ from django_q.brokers.redis_broker import Redis as RedisBroker
 from django_q.conf import Conf
 from django_q.signing import SignedPackage
 from django_q.status import Stat
-from identifiers.models import CrossrefStatus
+from identifiers.models import CrossrefStatus, Identifier
 from journal.models import Issue, Journal
 from requests.auth import HTTPBasicAuth
 from submission.models import Article, Keyword, KeywordArticle, Section
@@ -41,7 +41,7 @@ from utils.logger import get_logger
 from wjs.jcom_profile import constants
 from wjs.jcom_profile.models import StaffWorkloadParameters
 
-from .forms import FilterForm
+from .forms import FilterForm, TypesetterPaymentsForm
 from .plugin_settings import GROUP_ACCOUNTING
 from .wjapp_data import EDITORS_AND_KEYWORDS_BY_JOURNAL_CODE, PAPERS_BY_JOURNAL_CODE
 
@@ -51,6 +51,7 @@ Account = get_user_model()
 logger = get_logger(__name__)
 
 try:
+    from plugins.wjs_review.logic import states_when_article_is_considered_in_production
     from plugins.wjs_review.models import ArticleWorkflow
 except ImportError:
     logger.warning("Plugin wjs-review not installed. Some stats not available; some links might break!")
@@ -1201,4 +1202,183 @@ class GeneralStatsView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
                 "month_names": list(calendar.month_abbr)[1:],
             },
         )
+        return context
+
+
+class ProductionPapersView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
+    """Papers of the current journal in production, with their access mode and state.
+
+    For journals that need the publisher's green light before publication
+    (WJS_JOURNALS_REQUIRING_PUBLISHER_CONFIRMATION, i.e. JCAP), also tell whether the EO already used the
+    "Publisher confirmed paper is publishable" action, so that the EO can estimate how many papers can be published
+    soon (wjs/wjs-help#244).
+    """
+
+    template_name = "wjs_stats/production_papers.html"
+    CONFIRMED_FILTERS = {"yes": True, "no": False}
+
+    def test_func(self):
+        """Verify that only staff can see this."""
+        return self.request.user.is_staff
+
+    def get_context_data(self, **kwargs):
+        """Add the papers in production and a per-state summary."""
+        journal = self.request.journal
+        if journal is None:
+            raise Http404("Production papers are available only in a journal")
+        context = super().get_context_data(**kwargs)
+        # Same "in production" as the rest of wjs_review (from Accepted to Ready for publication), in workflow order.
+        states = states_when_article_is_considered_in_production
+        requires_confirmation = journal.code in settings.WJS_JOURNALS_REQUIRING_PUBLISHER_CONFIRMATION
+
+        in_production = ArticleWorkflow.objects.filter(article__journal=journal, state__in=states)
+
+        # Summary on all the papers in production, before the "confirmed" filter of the list.
+        counts = {
+            row["state"]: row
+            for row in in_production.order_by()
+            .values("state")
+            .annotate(total=Count("pk"), confirmed=Count("pk", filter=Q(production_flag_iop_ready=True)))
+        }
+        summary = [
+            {
+                "state": state.label,
+                "total": counts.get(state.value, {}).get("total", 0),
+                "confirmed": counts.get(state.value, {}).get("confirmed", 0),
+            }
+            for state in states
+        ]
+
+        workflows = in_production.select_related("article__submission_data__access_mode").annotate(
+            preprintid=Subquery(
+                Identifier.objects.filter(article=OuterRef("article"), id_type="preprintid")
+                .order_by("pk")
+                .values("identifier")[:1]
+            )
+        )
+        confirmed_filter = self.request.GET.get("confirmed", "")
+        if requires_confirmation and confirmed_filter in self.CONFIRMED_FILTERS:
+            workflows = workflows.filter(production_flag_iop_ready=self.CONFIRMED_FILTERS[confirmed_filter])
+        else:
+            confirmed_filter = ""
+
+        state_order = {state.value: position for position, state in enumerate(states)}
+        papers = sorted(workflows, key=lambda workflow: (state_order[workflow.state], workflow.article_id))
+        for workflow in papers:
+            submission_data = getattr(workflow.article, "submission_data", None)
+            workflow.access_mode = submission_data.access_mode if submission_data else None
+
+        context.update(
+            {
+                "journal": journal,
+                "requires_confirmation": requires_confirmation,
+                "confirmed_filter": confirmed_filter,
+                "summary": summary,
+                "summary_total": sum(row["total"] for row in summary),
+                "summary_confirmed": sum(row["confirmed"] for row in summary),
+                "papers": papers,
+            },
+        )
+        return context
+
+
+# A paper counts once, when it is sent to the author for proofreading for the first time ever, and it is credited to
+# the typesetter who sent it (GalleyProofing.manager, see wjs_review's RequestProofs). Uploads are not considered: the
+# typesetter can upload many times before sending the proofs. See specs#3537.
+TYPESETTER_PAYMENTS_SQL = """
+WITH first_proof AS (
+    -- The period must not be applied here, or later proofs could be mistaken for the first ones.
+    SELECT DISTINCT ON (r.article_id) r.article_id, g.manager_id, g.assigned
+    FROM typesetting_galleyproofing g
+    JOIN typesetting_typesettinground r ON r.id = g.round_id
+    ORDER BY r.article_id, g.assigned, g.id
+)
+SELECT f.manager_id AS typesetter_id,
+       concat_ws(' ', t.first_name, t.last_name) AS typesetter,
+       a.journal_id,
+       a.id AS article_id,
+       w.id AS workflow_id,
+       a.title,
+       f.assigned AS first_sent
+FROM first_proof f
+JOIN submission_article a ON a.id = f.article_id
+JOIN journal_journal j ON j.id = a.journal_id
+JOIN wjs_review_articleworkflow w ON w.article_id = a.id
+LEFT JOIN core_account t ON t.id = f.manager_id
+WHERE f.assigned >= %(start)s
+  AND f.assigned < %(end)s
+  AND (%(journal_id)s::int IS NULL OR a.journal_id = %(journal_id)s::int)
+  AND (%(typesetter_id)s::int IS NULL OR f.manager_id = %(typesetter_id)s::int)
+ORDER BY t.last_name, t.first_name, f.manager_id, j.code, f.assigned
+"""
+
+
+class TypesetterPaymentsView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
+    """Papers sent to the author for proofreading for the first time in a period, by typesetter.
+
+    Used every month by the administration to pay the typesetters. Shows the current journal by default, but any
+    other journal, or all of them together, can be selected.
+    """
+
+    template_name = "wjs_stats/typesetter_payments.html"
+    # The count is due on this day of the month: by default show the month that ends on it.
+    CLOSING_DAY = 20
+
+    def test_func(self):
+        """Verify that only staff can see this."""
+        return self.request.user.is_staff
+
+    def _default_period(self):
+        """Return the period that closes this month, e.g. Nov 21st - Dec 20th for any day of December."""
+        to_date = localtime(now(), timezone.get_default_timezone()).date().replace(day=self.CLOSING_DAY)
+        previous_month = to_date.replace(day=1) - timedelta(days=1)
+        return {"from_date": previous_month.replace(day=self.CLOSING_DAY + 1), "to_date": to_date}
+
+    @staticmethod
+    def _get_papers(from_date, to_date, journal=None, typesetter=None):
+        """Return the papers first sent to proofreading between the two dates (both included, site's time zone).
+
+        Without a journal or a typesetter, papers of all journals or typesetters are returned.
+        """
+        tz = timezone.get_default_timezone()
+        params = {
+            "journal_id": journal.pk if journal else None,
+            "start": datetime.combine(from_date, time.min, tzinfo=tz),
+            "end": datetime.combine(to_date + timedelta(days=1), time.min, tzinfo=tz),
+            "typesetter_id": typesetter.pk if typesetter else None,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(TYPESETTER_PAYMENTS_SQL, params)
+            columns = [col[0] for col in cursor.description]
+            papers = [dict(zip(columns, row)) for row in cursor.fetchall()]
+        journals = Journal.objects.in_bulk({paper["journal_id"] for paper in papers})
+        for paper in papers:
+            paper_journal = journals[paper["journal_id"]]
+            paper["journal"] = paper_journal.code
+            paper["preprint_id"] = f"{paper_journal.code}_{paper['article_id']}"
+            # Papers of other journals must be opened on their own site.
+            paper["url"] = paper_journal.site_url(path=reverse("wjs_article_details", args=[paper["workflow_id"]]))
+            # Show the same day used to select the paper, whatever the time zone of the user.
+            paper["first_sent"] = localtime(paper["first_sent"], tz).date()
+        return papers
+
+    def get_context_data(self, **kwargs):
+        """Add the papers and their count by typesetter and journal."""
+        context = super().get_context_data(**kwargs)
+        journal = self.request.journal
+        if journal is None:
+            raise Http404("Typesetter payments are available only on a journal site.")
+        # An empty journal in the querystring means "all": only a missing one falls back to the current journal.
+        form = TypesetterPaymentsForm({**self._default_period(), "journal": journal.pk, **self.request.GET.dict()})
+        context["form"] = form
+        if form.is_valid():
+            papers = self._get_papers(**form.cleaned_data)
+            totals = {}
+            for paper in papers:
+                total = totals.setdefault(
+                    (paper["typesetter_id"], paper["journal_id"]),
+                    {"typesetter": paper["typesetter"], "journal": paper["journal"], "papers": 0},
+                )
+                total["papers"] += 1
+            context.update({"papers": papers, "totals": list(totals.values())})
         return context
