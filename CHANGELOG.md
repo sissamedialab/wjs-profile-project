@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.24] - 2026-12-21
+
+- [specs#3537: As a typ manager i need to have payment stats for each month](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3537) — feat(wjs_stats): add typesetter payments page (specs#3537) (!1699)
+- [specs#3584: wjs-stats: reorganize the stats pages by workflow phase (replacing Metabase queries)](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3584) — feat(wjs_stats): add typesetter payments page (specs#3537) (!1699)
+- [wjs-help#244: JCAP production - stima paper da pubblicare in dicembre](https://gitlab.sissamedialab.it/wjs/wjs-help/-/work_items/244) — wjs_stats: papers in production page with JCAP publisher confirmation (!1703)
+- [specs#3578: As EO I want a list of TA papers and their metadata for easy copy-paste into a shared spreadsheet](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3578) — wjs_stats: papers in production page with JCAP publisher confirmation (!1703)
+- [specs#3584: wjs-stats: reorganize the stats pages by workflow phase (replacing Metabase queries)](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3584) — wjs_stats: papers in production page with JCAP publisher confirmation (!1703)
+- [specs#3536: Allow for uniform filename upload during typesetting](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3536) — feat(wjs_review): use the uppercase journal code in typesetting filenames (!1692)
+
 ## [2.1.23] - 2026-12-16
 
 - [specs#3562: Article page buttons open in a new tab instead of the same one (ArticleButton target "self")](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3562) — fix(wjs_review): open the article page buttons in the same tab (!1694)
