@@ -219,6 +219,15 @@ def account_get_or_create_check_correspondence(
         # more than one match (email changes)
         imported_email = f"{user_cod}_{source}_hidden_user@invalid.com"
         logger.debug(f"found wjapp hidden user {user_cod=} {imported_email}")
+    elif not imported_email:
+        # wjapp can hand us a reader row with no email at all (e.g. an anonymized/deleted
+        # account). Left as None/"", the Q(email__iexact=imported_email) below is translated
+        # by Django into "email IS NULL", which matches *every* other Correspondence row with
+        # no email regardless of source/user_cod - check_mappings() then sees several unrelated
+        # accounts and picks one arbitrarily. Give each distinct (source, user_cod) its own
+        # deterministic placeholder identity instead, same idea as the hidden-user case above.
+        imported_email = f"{user_cod}_{source}_no_email@invalid.com"
+        logger.debug(f"found wjapp user with no email {user_cod=} {imported_email}")
 
     account_created = False
     mappings = wjs_models.Correspondence.objects.filter(
