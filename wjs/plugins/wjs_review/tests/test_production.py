@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from unittest import mock
 
+import freezegun
 import html2text
 import pytest
 import requests
@@ -256,6 +257,78 @@ def test_codone_shows_and_orders_by_acceptance_date(
         article.refresh_from_db()
         expected = timezone.localtime(article.date_accepted).strftime("%d-%b-%Y")
         assert expected in content, f"Acceptance date {expected} of article {article.pk} not shown"
+
+
+def _create_note(actor: Account, article: Article, body: str) -> Message:
+    """Create a "note to self" written by actor on article."""
+    note = Message.objects.create(
+        actor=actor,
+        subject="",
+        body=body,
+        message_type=Message.MessageTypes.NOTE,
+        content_type=ContentType.objects.get_for_model(article),
+        object_id=article.pk,
+    )
+    note.recipients.add(actor)
+    return note
+
+
+@pytest.mark.parametrize(
+    "url_name,article_fixture,archived",
+    (
+        ("wjs_review_typesetter_pending", "ready_for_typesetter_article", False),
+        ("wjs_review_typesetter_workingon", "assigned_to_typesetter_article", False),
+        ("wjs_review_typesetter_archived", "ready_for_typesetter_article", True),
+    ),
+)
+@pytest.mark.django_db
+def test_typesetter_lists_show_latest_eo_note_and_own_note(
+    request: pytest.FixtureRequest,
+    client: Client,
+    eo_user: JCOMProfile,
+    typesetter: JCOMProfile,
+    create_jcom_user: Callable,
+    url_name: str,
+    article_fixture: str,
+    archived: bool,
+):
+    """The typesetter lists show both the typesetter's own latest note and the latest EO note (wjs/specs#3491)."""
+    article = request.getfixturevalue(article_fixture)
+    if archived:
+        ArticleWorkflow.objects.filter(pk=article.articleworkflow.pk).update(
+            state=ArticleWorkflow.ReviewStates.READY_FOR_PUBLICATION,
+        )
+    with freezegun.freeze_time(timezone.now() - timezone.timedelta(days=1)):
+        _create_note(eo_user, article, "Older EO note body")
+    _create_note(eo_user, article, "Latest EO note body")
+    _create_note(typesetter.janeway_account, article, "Own typesetter note body")
+    _create_note(create_jcom_user("Chakotay"), article, "Somebody else note body")
+
+    client.force_login(typesetter.janeway_account)
+    response = client.get(reverse(url_name))
+    assert response.status_code == 200
+    assert [workflow.pk for workflow in response.context["workflows"]] == [article.articleworkflow.pk]
+    content = response.content.decode()
+    assert "Latest EO note body" in content
+    assert "Own typesetter note body" in content
+    assert "Older EO note body" not in content, "Only the latest EO note must be shown"
+    assert "Somebody else note body" not in content
+
+
+@pytest.mark.django_db
+def test_typesetter_list_shows_eo_own_note_once_to_eo(
+    client: Client,
+    eo_user: JCOMProfile,
+    ready_for_typesetter_article: Article,
+):
+    """When an EO opens a typesetter list, their own latest note (also the latest EO note) is shown once."""
+    _create_note(eo_user, ready_for_typesetter_article, "EO own note body")
+
+    client.force_login(eo_user.janeway_account)
+    response = client.get(reverse("wjs_review_typesetter_pending"))
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert content.count("EO own note body") == 1
 
 
 @pytest.mark.django_db
