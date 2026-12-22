@@ -26,11 +26,17 @@
     <td>
       <span title="To be published on {{ article.date_published }}">{{ article.date_published|date:"d-M" }}</span>
     </td>
-    <td title="Your last note">
+    <td>
       {% last_user_note target=workflow.article as note %}
       {% if note %}
-        <button type="button" class="btn" data-bs-toggle="modal" data-bs-target="#note_modal-{{ note.pk }}">{{ note.date|date:"d-M" }}<br />{{ note.body|truncatechars_html:7|striptags }} <i class="bi bi-card-text"></i></button>
-        {% include "wjs_review/base/elements/modal.html" with modal_id="note_modal-"|concat:note.pk modal_title="Last note" modal_body_title=note.subject modal_body=note.body|safe %}
+        <button type="button" class="btn" title="{% translate "Your latest note" %}" data-bs-toggle="modal" data-bs-target="#note_modal-{{ note.pk }}">{{ note.date|date:"d-M" }}<br />{{ note.body|truncatechars_html:7|striptags }} <i class="bi bi-card-text"></i></button>
+        {% include "wjs_review/base/elements/modal.html" with modal_id="note_modal-"|concat:note.pk modal_title=_("Your latest note") modal_body_title=note.subject modal_body=note.body|safe %}
+      {% endif %}
+      {# Typesetters also see the latest note written by the EO (wjs/specs#3491) #}
+      {% last_eo_note target=workflow.article as eo_note %}
+      {% if eo_note and eo_note.pk != note.pk %}
+        <button type="button" class="btn" title="{% translate "Latest EO note" %}" data-bs-toggle="modal" data-bs-target="#note_modal-{{ eo_note.pk }}">{% translate "EO" %} {{ eo_note.date|date:"d-M" }}<br />{{ eo_note.body|truncatechars_html:7|striptags }} <i class="bi bi-card-text"></i></button>
+        {% include "wjs_review/base/elements/modal.html" with modal_id="note_modal-"|concat:eo_note.pk modal_title=_("Latest EO note") modal_body_title=eo_note.subject modal_body=eo_note.body|safe %}
       {% endif %}
     </td>
     <td>
