@@ -1,6 +1,7 @@
 """Tests for the weekly digest of accepted papers sent to the press office (refs wjs/specs#1099)."""
 
 import datetime
+import io
 import smtplib
 from typing import Callable, Optional
 from unittest import mock
@@ -469,3 +470,61 @@ def test_command_leaves_recent_acceptances_to_the_next_digest(
         call_command("send_accepted_papers_digest")
     assert len(mail.outbox) == 1, "The next digest lists it"
     assert recent.articleworkflow.preprint_id in mail.outbox[0].alternatives[0][0], "The recent paper is listed"
+
+
+def _command_output(**options) -> tuple[str, str]:
+    """Run the digest command with `options` and return what it wrote to stdout and stderr."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    call_command("send_accepted_papers_digest", stdout=stdout, stderr=stderr, **options)
+    return stdout.getvalue(), stderr.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "verbosity,expected",
+    (
+        (0, ""),
+        (1, ""),
+        (2, "not_scheduled"),
+    ),
+)
+def test_command_not_scheduled_is_reported_only_when_verbose(
+    review_settings, digest_config: dict, journal: Journal, verbosity: int, expected: str
+):
+    """On a day the journal is not scheduled, the command is silent unless run with `-v2` (refs wjs/specs#3577)."""
+    _digest(journal)
+    with freezegun.freeze_time(THURSDAY):
+        stdout, stderr = _command_output(verbosity=verbosity)
+    expected_stdout = f"{journal.code}: {expected}\n" if expected else ""
+    assert stdout == expected_stdout, f"Unexpected stdout with verbosity {verbosity}"
+    assert stderr == "", "Nothing went wrong, so nothing must be written to stderr"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("verbosity,reported", ((0, False), (1, True), (2, True)))
+def test_command_sent_is_reported_unless_silenced(
+    review_settings, digest_config: dict, journal: Journal, article_factory: Callable, verbosity: int, reported: bool
+):
+    """A sent digest is reported with the default verbosity, and silenced with `-v0`."""
+    _digest(journal)
+    _paper(article_factory, journal, SINCE + datetime.timedelta(hours=1))
+    with freezegun.freeze_time(UNTIL):
+        stdout, __ = _command_output(verbosity=verbosity)
+    expected_stdout = f"{journal.code}: sent\n" if reported else ""
+    assert stdout == expected_stdout, f"Unexpected stdout with verbosity {verbosity}"
+
+
+@pytest.mark.django_db
+def test_command_error_is_reported_even_with_verbosity_0(
+    review_settings, digest_config: dict, journal: Journal, article_factory: Callable
+):
+    """A failure is written to stderr even with `-v0`, so that cron still mails it."""
+    _digest(journal)
+    _paper(article_factory, journal, SINCE + datetime.timedelta(hours=1))
+    with (
+        freezegun.freeze_time(UNTIL),
+        mock.patch.object(AcceptedPapersDigestService, "_send", side_effect=smtplib.SMTPException("down")),
+    ):
+        stdout, stderr = _command_output(verbosity=0)
+    assert stdout == "", "Nothing must be written to stdout with `-v0`"
+    assert stderr == f"{journal.code}: error\n", "The failure must be written to stderr"

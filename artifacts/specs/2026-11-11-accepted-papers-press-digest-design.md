@@ -137,6 +137,9 @@ Management command `send_accepted_papers_digest` in `wjs_review/management/comma
 - `--force`: ignore the weekday check. It does **not** reset the period: it still lists only papers accepted
   since `last_sent`, and it still updates `last_sent`. Documented in the command help.
 - One journal failing does not stop the others.
+- Output follows `--verbosity` (wjs/specs#3577), so the daily cron job does not mail on days with nothing to
+  report: `-v0` writes nothing to stdout; `-v1` (default) writes `CODE: outcome` for every journal except
+  `not_scheduled` ones; `-v2` writes them all. Failures (`CODE: error`) always go to stderr, whatever the verbosity.
 
 ### 6. Cron
 
