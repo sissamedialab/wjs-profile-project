@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.26] - 2026-12-22
+
+- [specs#3577: Silence send_accepted_papers_digest](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3577) — fix(wjs_review): silence send_accepted_papers_digest when nothing happens (!1700)
+- [specs#1099: As EO I want a notification to be sent to a specific user upon acceptance of papers](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1099) — fix(wjs_review): silence send_accepted_papers_digest when nothing happens (!1700)
+- [specs#3491: Make EO notes visible to typesetters](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3491) — fix(wjs_review): show the latest EO note in the typesetter lists (!1696)
+- [specs#3493: improvement and fixes of import procedure for next journals](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3493) — fix wjapp import: avoid NULL-email Correspondence false matches (!1705)
+
 ## [2.1.25] - 2026-12-21
 
 - [specs#1962: New (2027) Production workflow for IoP journals](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/1962) — feat(wjs_stats): add list of accepted TA papers with per-row copy button (!1701)
