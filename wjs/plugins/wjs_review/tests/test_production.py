@@ -694,7 +694,7 @@ def test_typesetter_galley_generation(
     caplog.set_level(logging.ERROR)
     TypesetterTestsGalleyGeneration(typesetting_assignment, fake_request).run()
     assert len(mail.outbox) == 1
-    assert "Galley generation failed to start" in mail.outbox[0].subject
+    assert mail.outbox[0].subject == f"[{article.articleworkflow.preprint_id}] Galley generation failed to start"
     assert "Galley generation failed to start" in caplog.text
 
 
@@ -937,7 +937,7 @@ def test_production_flag_galleys_ok(
         messages = list(get_messages(response.wsgi_request))
         assert not any("I am a teapot" in message.message for message in messages)
 
-        assert mail.outbox[0].subject == "Galleys generation error"
+        assert mail.outbox[0].subject == f"[{article.articleworkflow.preprint_id}] Galleys generation error"
         assert "I am a teapot" in mail.outbox[0].body
 
 
@@ -1127,7 +1127,7 @@ def test_galley_generation_result_discarded_if_paper_moved_on(
     ), "The galley generation must not set the flag of a paper that moved on"
     assert not assignment.galleys_created.exists(), "No galleys should have been attached"
     assert [m.subject for m in mail.outbox] == [
-        "Galleys generation result discarded"
+        f"[{article.articleworkflow.preprint_id}] Galleys generation result discarded"
     ], "Expected only the discard mail"
     assert expected_reason in mail.outbox[0].body, "The reason should be explained to the typesetter"
 
@@ -1165,7 +1165,7 @@ def test_galley_generation_result_discarded_if_new_sources(
     assert not workflow.production_flag_no_queries, "The queries flag of the new sources must not be overwritten"
     assert not assignment.galleys_created.exists(), "No galleys should have been attached"
     assert [m.subject for m in mail.outbox] == [
-        "Galleys generation result discarded"
+        f"[{article.articleworkflow.preprint_id}] Galleys generation result discarded"
     ], "Expected only the discard mail"
     assert "New sources have been uploaded" in mail.outbox[0].body, "The reason should be explained"
 
@@ -1187,7 +1187,7 @@ def test_galley_generation_not_started_if_paper_already_moved_on(
         TypesetterTestsGalleyGeneration(assignment, fake_request).run()
     assert not mocked_jcomassistant.called, "Jcomassistant should not be bothered"
     assert [m.subject for m in mail.outbox] == [
-        "Galleys generation result discarded"
+        f"[{article.articleworkflow.preprint_id}] Galleys generation result discarded"
     ], "Expected only the discard mail"
 
 
@@ -1212,7 +1212,7 @@ def test_galley_generation_not_started_if_sources_replaced(
         TypesetterTestsGalleyGeneration(assignment, fake_request, source_file_id=old_source_file_id).run()
     assert not mocked_jcomassistant.called, "Jcomassistant should not be bothered"
     assert [m.subject for m in mail.outbox] == [
-        "Galleys generation result discarded"
+        f"[{article.articleworkflow.preprint_id}] Galleys generation result discarded"
     ], "Expected only the discard mail"
     assert "New sources have been uploaded" in mail.outbox[0].body, "The reason should be explained"
 
@@ -1266,7 +1266,9 @@ def test_galley_generation_error_sets_flag(
     workflow = ArticleWorkflow.objects.get(pk=article.articleworkflow.pk)
     assert workflow.state == ArticleWorkflow.ReviewStates.TYPESETTER_SELECTED, "State should not change"
     assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_FAILED, "Failure not recorded"
-    assert [m.subject for m in mail.outbox] == ["Galleys generation error"], "Expected only the error mail"
+    assert [m.subject for m in mail.outbox] == [
+        f"[{workflow.preprint_id}] Galleys generation error"
+    ], "Expected only the error mail"
     assert "Boom" in mail.outbox[0].body, "The error should be reported to the typesetter"
 
 
@@ -1298,10 +1300,20 @@ def test_galley_generation_error_discarded_if_paper_moved_on(
         workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.NOT_TESTED
     ), "The galley generation must not set the flag of a paper that moved on"
     assert [m.subject for m in mail.outbox] == [
-        "Galleys generation result discarded"
+        f"[{article.articleworkflow.preprint_id}] Galleys generation result discarded"
     ], "Expected only the discard mail"
     assert "typesetting assignment has been completed" in mail.outbox[0].body, "The reason should be explained"
     assert "Boom" in mail.outbox[0].body, "The error should be reported too"
+
+
+def _assert_galleys_ready_mail(workflow: ArticleWorkflow) -> None:
+    """Check that the only mail sent is the success one, with preprint ID and link to the status page (specs#3531)."""
+    assert [m.subject for m in mail.outbox] == [
+        f"[{workflow.preprint_id}] Galleys ready"
+    ], "Expected only the success mail, with the preprint ID in the subject"
+    html_body = mail.outbox[0].alternatives[0][0]
+    assert f'<a href="{workflow.url}">' in html_body, "The HTML body should link to the status page"
+    assert workflow.preprint_id in mail.outbox[0].body, "The text body should mention the preprint ID"
 
 
 @pytest.mark.django_db
@@ -1322,7 +1334,7 @@ def test_galley_generation_succeeds_without_touching_other_fields(
     assert workflow.state == ArticleWorkflow.ReviewStates.TYPESETTER_SELECTED, "State should not change"
     assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_SUCCEEDED, "Galleys should be ok"
     assert assignment.galleys_created.exists(), "Galleys should have been attached"
-    assert [m.subject for m in mail.outbox] == ["Galleys are ready"], "Expected the success mail"
+    _assert_galleys_ready_mail(workflow)
 
 
 @pytest.mark.parametrize(
@@ -1373,7 +1385,9 @@ def test_attach_galleys_fails_without_service_log(
 
     workflow = ArticleWorkflow.objects.get(pk=article.articleworkflow.pk)
     assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_FAILED, "Failure not recorded"
-    assert [m.subject for m in mail.outbox] == ["Galleys generation error"], "Expected only the error mail"
+    assert [m.subject for m in mail.outbox] == [
+        f"[{workflow.preprint_id}] Galleys generation error"
+    ], "Expected only the error mail"
     assert "No service log" in mail.outbox[0].body, "The reason should be reported"
 
 
@@ -1416,7 +1430,7 @@ def test_attach_galleys_saves_pdf_and_xml(
     assert sorted(galley.label for galley in galleys) == ["PDF", "XML"], "Expected a PDF and an XML galley"
     xml_galley = next(galley for galley in galleys if galley.label == "XML")
     assert xml_galley.file.original_filename == "galley-x.xml", "The XML galley should be the file from JA"
-    assert [m.subject for m in mail.outbox] == ["Galleys are ready"], "Expected the success mail"
+    _assert_galleys_ready_mail(workflow)
 
 
 def _add_esm(article: Article, file_name: str, content: bytes) -> SupplementaryFile:
@@ -1524,7 +1538,9 @@ def test_ask_jcomassistant_for_publication_bundle_refuses_non_200(
                 galleys_to_request=[],
             ).ask_jcomassistant_for_publication_bundle(esms_zip=None)
 
-    assert [m.subject for m in mail.outbox] == ["Unexpected status code from jcomassistant"], "Expected the error mail"
+    assert [m.subject for m in mail.outbox] == [
+        f"[{assigned_to_typesetter_article.articleworkflow.preprint_id}] Unexpected status code from jcomassistant"
+    ], "Expected the error mail"
 
 
 def _bundle_response(content: bytes) -> requests.Response:
@@ -1808,7 +1824,9 @@ def test_finish_publication_rolls_back_when_the_bundle_is_not_delivered(
     assert PublicationBundle.get_stored_file(article) is None, "No bundle should be stored"
     assert _article_files(article) == files_before, "Files written for the publication should be removed"
     failure_mails = [
-        m for m in mail.outbox if m.subject == "Publication failed: bundle not delivered to the publisher"
+        m
+        for m in mail.outbox
+        if m.subject == f"[{workflow.preprint_id}] Publication failed: bundle not delivered to the publisher"
     ]
     assert len(failure_mails) == 1, "The operator should be told"
     assert "connection refused" in failure_mails[0].body, "The reason should be reported"
@@ -1840,7 +1858,7 @@ def test_finish_publication_stops_when_the_bundle_is_not_generated(
     assert workflow.production_flag_galleys_ok == ArticleWorkflow.GalleysStatus.TEST_FAILED, "Failure not recorded"
     assert PublicationBundle.get_stored_file(workflow.article) is None, "No bundle should be stored"
     assert _article_files(workflow.article) == files_before, "Files written for the publication should be removed"
-    failure_mails = [m for m in mail.outbox if m.subject == "Final galley generation failed"]
+    failure_mails = [m for m in mail.outbox if m.subject == f"[{workflow.preprint_id}] Final galley generation failed"]
     assert len(failure_mails) == 1, "The operator should be told"
     assert "ERROR From: bad xml" in failure_mails[0].body, "The JA log should be reported"
 

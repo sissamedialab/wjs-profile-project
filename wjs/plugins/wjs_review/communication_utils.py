@@ -542,13 +542,15 @@ def notify_async_event(
     Send an email to notify some event related to an async task.
 
     Mainly used for galley generation.
+
+    The subject is prefixed with the preprint ID, so that the recipient can tell the papers apart (see specs#3531).
     """
     if not recipients:
         logger.error(f'Notification of async event ("{message_subject}") with recipients! Setting EO and proceeding.')
         recipients = [get_eo_user(article)]
 
     send_mail(
-        subject=message_subject,
+        subject=f"[{article.articleworkflow.preprint_id}] {message_subject}",
         message=html2text.html2text(message_body),
         html_message=message_body,
         from_email=settings.DEFAULT_FROM_EMAIL,
