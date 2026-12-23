@@ -1566,12 +1566,13 @@ Error:
         else:
             self.article.articleworkflow.production_flag_galleys_ok = ArticleWorkflow.GalleysStatus.TEST_SUCCEEDED
             self.article.articleworkflow.save(update_fields=["production_flag_galleys_ok"])
-            message_subject = "Galleys are ready"
+            workflow = self.article.articleworkflow
+            message_subject = "Galleys ready"
             message_body = f"""Dear {self.request.user.full_name()},
 <br><br>
-Galleys for the {self.article.section.name} {self.article.pk} are ready.
+Galleys for the {self.article.section.name} {workflow.preprint_id} are ready.
 <br>
-Please go to the <a href="{self.article.articleworkflow.url}">web page</a>
+Please go to the <a href="{workflow.url}">{workflow.preprint_id} status page</a>.
 """
 
         communication_utils.notify_async_event(
