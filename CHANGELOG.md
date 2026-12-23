@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.27] - 2026-12-23
+
+- [specs#3531: As a typ i want the preprint number in the gally generation confirmation email](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3531) — feat(review): add preprint ID to the galley generation emails (!1706)
+
 ## [2.1.26] - 2026-12-22
 
 - [specs#3577: Silence send_accepted_papers_digest](https://gitlab.sissamedialab.it/wjs/specs/-/work_items/3577) — fix(wjs_review): silence send_accepted_papers_digest when nothing happens (!1700)
