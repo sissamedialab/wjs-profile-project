@@ -19,7 +19,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.mixins import LoginRequiredMixin, UserPassesTestMixin
 from django.db import connection
 from django.db.models import Count, Min, OuterRef, Q, Subquery
-from django.db.models.functions import Lower, TruncMonth
+from django.db.models.functions import ExtractYear, Lower, TruncMonth
 from django.http import FileResponse, Http404, HttpResponse
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -53,7 +53,7 @@ logger = get_logger(__name__)
 
 try:
     from plugins.wjs_review.logic import states_when_article_is_considered_in_production
-    from plugins.wjs_review.models import ArticleWorkflow
+    from plugins.wjs_review.models import ArticleWorkflow, EditorDecision
 
     from .ta_papers import COLUMN_HEADERS as TA_PAPERS_COLUMN_HEADERS
     from .ta_papers import TAPaperRow
@@ -1419,4 +1419,95 @@ class TAPapersView(LoginRequiredMixin, UserPassesTestMixin, ListView):
         context = super().get_context_data(**kwargs)
         context["column_headers"] = TA_PAPERS_COLUMN_HEADERS
         context["rows"] = [TAPaperRow.from_workflow(workflow) for workflow in context["workflows"]]
+        return context
+
+
+class NotSuitablePapersView(LoginRequiredMixin, UserPassesTestMixin, TemplateView):
+    """Papers of the current journal declared not suitable in a year, with their arXiv id (specs#3541).
+
+    Like the general statistics, only the "final" decision of each paper counts: its latest accept / reject /
+    not-suitable decision (e.g. a paper declared not suitable, appealed and then accepted is not listed). The year is
+    the one of that decision, in the site's time zone. Withdrawn papers are left out.
+    """
+
+    template_name = "wjs_stats/not_suitable_papers.html"
+    # Year links start from here: older years can still be seen with ?year=.
+    FIRST_YEAR_SHOWN = 2024
+    FINAL_DECISIONS = ["ACCEPT", "REJECT", "NOT_SUITABLE"]
+
+    def test_func(self):
+        """Verify that only staff can see this."""
+        return self.request.user.is_staff
+
+    def _not_suitable_workflows(self, journal):
+        """Workflows whose final decision is "not suitable", annotated with the decision year and the arXiv id."""
+        final_decision = EditorDecision.objects.filter(
+            workflow=OuterRef("pk"),
+            decision__in=[getattr(ArticleWorkflow.Decisions, name) for name in self.FINAL_DECISIONS],
+        ).order_by("-created", "-pk")
+        return (
+            ArticleWorkflow.objects.filter(article__journal=journal)
+            .exclude(state=ArticleWorkflow.ReviewStates.WITHDRAWN)
+            .annotate(
+                final_decision=Subquery(final_decision.values("decision")[:1]),
+                decision_date=Subquery(final_decision.values("created")[:1]),
+            )
+            .filter(final_decision=ArticleWorkflow.Decisions.NOT_SUITABLE)
+            .annotate(decision_year=ExtractYear("decision_date", tzinfo=timezone.get_default_timezone()))
+        )
+
+    def get_context_data(self, **kwargs):
+        """Add the not-suitable papers of the selected year and the years with not-suitable papers."""
+        journal = self.request.journal
+        if journal is None:
+            raise Http404("Not-suitable papers are available only in a journal")
+        context = super().get_context_data(**kwargs)
+        workflows = self._not_suitable_workflows(journal)
+
+        counts_by_year = dict(
+            workflows.order_by()
+            .values("decision_year")
+            .annotate(papers=Count("pk"))
+            .values_list("decision_year", "papers")
+        )
+        current_year = localtime(now(), timezone.get_default_timezone()).year
+        try:
+            year = int(self.request.GET.get("year", current_year))
+        except ValueError:
+            year = current_year
+
+        papers = list(
+            workflows.filter(decision_year=year)
+            .select_related("article")
+            .annotate(
+                preprintid=Subquery(
+                    Identifier.objects.filter(article=OuterRef("article"), id_type="preprintid")
+                    .order_by("pk")
+                    .values("identifier")[:1]
+                ),
+                arxiv_id=Subquery(
+                    Identifier.objects.filter(article=OuterRef("article"), id_type="arxiv")
+                    .order_by("pk")
+                    .values("identifier")[:1]
+                ),
+            )
+            .order_by("decision_date", "pk")
+        )
+        for workflow in papers:
+            workflow.decision_date = localtime(workflow.decision_date, timezone.get_default_timezone())
+
+        context.update(
+            {
+                "journal": journal,
+                "year": year,
+                # From FIRST_YEAR_SHOWN on: every year with not-suitable papers, and the current one, with the number
+                # of papers.
+                "years": [
+                    (y, counts_by_year.get(y, 0))
+                    for y in sorted({*counts_by_year, current_year}, reverse=True)
+                    if y >= self.FIRST_YEAR_SHOWN
+                ],
+                "papers": papers,
+            },
+        )
         return context

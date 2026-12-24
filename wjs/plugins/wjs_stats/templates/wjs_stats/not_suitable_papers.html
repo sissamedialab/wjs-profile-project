@@ -1,0 +1,72 @@
+{% extends "admin/core/base.html" %}
+{% block title %}
+  WJS Stats - Not suitable papers
+{% endblock title %}
+{% block css %}
+  <style type="text/css" media="screen">
+    table.not-suitable-papers {
+        width: auto;
+    }
+    table.not-suitable-papers td,
+    table.not-suitable-papers th {
+        padding: 0.2em 0.8em;
+    }
+  </style>
+{% endblock css %}
+{% block body %}
+  <section>
+    {# poor-man nav #}
+    <div>
+      <a href="{% url 'wjs_stats_manager' %}">Back to Stats</a>
+    </div>
+  </section>
+  <h2>{{ journal.code }} - papers declared not suitable in {{ year }}</h2>
+  <p>
+    Papers whose final decision (latest accept / reject / not suitable) is "not suitable" and was taken in the year.
+    A paper declared not suitable, appealed and then accepted or rejected is not listed. Withdrawn papers are left out.
+  </p>
+  <p>
+    Year:
+    {% for y, count in years %}
+      {% if y == year %}
+        <strong>{{ y }}</strong>
+      {% else %}
+        <a href="?year={{ y }}">{{ y }}</a>
+      {% endif %}
+      ({{ count }}){% if not forloop.last %} |{% endif %}
+    {% endfor %}
+  </p>
+  <p>{{ papers|length }} paper{{ papers|length|pluralize }}</p>
+  <table class="not-suitable-papers">
+    <thead>
+      <tr>
+        <th>arXiv id</th>
+        <th>Preprint ID</th>
+        <th>Decision date</th>
+        <th>Title</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for workflow in papers %}
+        <tr>
+          <td>
+            {% if workflow.arxiv_id %}
+              <a href="https://arxiv.org/abs/{{ workflow.arxiv_id }}" target="_blank" rel="noopener">{{ workflow.arxiv_id }}</a>
+            {% else %}
+              -
+            {% endif %}
+          </td>
+          <td>
+            <a href="{{ workflow.get_absolute_url }}">{{ workflow.preprintid|default:workflow.preprint_id }}</a>
+          </td>
+          <td>{{ workflow.decision_date|date:"Y-m-d" }}</td>
+          <td>{{ workflow.article.title|striptags }}</td>
+        </tr>
+      {% empty %}
+        <tr>
+          <td colspan="4">No papers.</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock body %}
